@@ -42,6 +42,22 @@
 
   .tape{ width:100%; height:14px; display:block; margin:14px 0; }
 
+  /* ---- background layers (theme) ---- */
+  html{ background:var(--cream); }
+  body{ background:transparent !important; }
+  body::before{ content:""; position:fixed; inset:0; z-index:-2; background-image:var(--bg-img,none);
+    background-size:var(--bg-size,auto); background-repeat:var(--bg-rep,repeat); background-position:center; }
+  body::after{ content:""; position:fixed; inset:0; z-index:-1; background:rgba(246,242,231,var(--bg-ov,0.9)); pointer-events:none; }
+  .card{ box-shadow:0 1px 2px rgba(11,11,12,.04), 0 8px 22px rgba(11,11,12,.06); border-radius:14px; }
+  .btn-add,.btn-primary{ box-shadow:0 4px 12px rgba(11,11,12,.16); }
+  .sidebar{ background:linear-gradient(180deg,#0B0B0C 0%,#171716 100%); }
+  .navitem.active{ border-right:3px solid var(--gold); }
+  .topbar{ border-bottom:2px solid var(--gold); }
+  .theme-tile{ border:2px solid var(--line); border-radius:12px; height:64px; cursor:pointer; position:relative; overflow:hidden; background-color:var(--cream); }
+  .theme-tile.sel{ border-color:var(--gold); box-shadow:0 0 0 2px rgba(201,162,39,.35); }
+  .theme-tile span{ position:absolute; bottom:0; left:0; right:0; background:rgba(11,11,12,.72); color:#fff; font-size:11px; text-align:center; padding:3px 2px; }
+  .sline select,.sline input{ font-size:14px; }
+
   .sidebar{ position:sticky; top:0; height:100vh; width:240px; background:var(--navy);
     z-index:50; display:flex; flex-direction:column; flex-shrink:0; }
   .sidebar-overlay{ position:fixed; inset:0; background:rgba(0,0,0,0.4); z-index:40; display:none; }
@@ -73,7 +89,7 @@
   .confirm-box{ background:var(--paper); border-radius:14px; padding:22px; max-width:320px;
     width:100%; text-align:center; }
 
-  .auth-wrap{ min-height:100vh; background:linear-gradient(180deg,var(--navy) 0%,var(--navy-mid) 100%);
+  .auth-wrap{ min-height:100vh; background:linear-gradient(180deg,rgba(11,11,12,.9) 0%,rgba(22,22,22,.95) 100%), var(--auth-img,none); background-size:cover; background-position:center;
     display:flex; align-items:center; justify-content:center; padding:24px; }
   .auth-card{ width:100%; max-width:380px; background:var(--paper); border-radius:16px;
     padding:32px 28px; box-shadow:0 20px 60px rgba(0,0,0,0.35); }
@@ -326,6 +342,146 @@ function availableQtyOf(item){
   return isNaN(v) ? Number(item.quantity||0) : v;
 }
 
+function itemLabel(it){
+  return (it.type||"") + (it.name?" - "+it.name:"") + (it.size?" مقاس "+it.size:"") + (it.color?" - "+it.color:"");
+}
+
+/* ---- payments / deposits (عربون) ---- */
+function paidOf(rec, total){
+  if (rec.paid === undefined || rec.paid === null || rec.paid === "") return Number(total)||0; // سجلات قديمة = مدفوعة بالكامل
+  return Number(rec.paid)||0;
+}
+function remainingOf(rec, total){ return Math.max(0, (Number(total)||0) - paidOf(rec,total)); }
+function paymentsOf(rec, total, dateField){
+  if (Array.isArray(rec.payments)) return rec.payments;
+  const p = paidOf(rec,total);
+  return p > 0 ? [{ date: rec[dateField]||"", amount:p }] : [];
+}
+function rentalTotal(r){ return Number(r.price)||0; }
+function saleTotal(s){ return Number(s.total)||0; }
+function saleLinesOf(s){
+  if (Array.isArray(s.lines) && s.lines.length) return s.lines;
+  if (s.itemDesc) return [{ itemId:s.itemId||"", desc:s.itemDesc, qty:Number(s.quantity)||1, unitPrice:s.unitPrice }];
+  return [];
+}
+function saleSummaryText(s){
+  const ls = saleLinesOf(s);
+  return ls.length ? ls.map(l => l.desc + (Number(l.qty)>1 ? " ×"+l.qty : "")).join(" + ") : (s.itemDesc||"—");
+}
+function newSaleData(){ return { id:uid(), customerName:"", lines:[], discount:"", paid:"", date:todayStr(), notes:"" }; }
+function newRentalData(){ return { id:uid(), customerName:"", itemId:"", itemDesc:"", rentDate:todayStr(), dueDate:"", price:"", deposit:"", paid:"", status:"active", notes:"", stockAdjusted:false }; }
+function outstandingList(){
+  const out = [];
+  state.rentals.forEach(r => { const t = rentalTotal(r), rem = remainingOf(r,t); if (rem > 0) out.push({ kind:"rental", id:r.id, name:r.customerName||"بدون اسم", desc:r.itemDesc||"", total:t, paid:paidOf(r,t), remaining:rem, date:r.rentDate||"" }); });
+  state.sales.forEach(s => { const t = saleTotal(s), rem = remainingOf(s,t); if (rem > 0) out.push({ kind:"sale", id:s.id, name:s.customerName||"عميل مباشر", desc:saleSummaryText(s), total:t, paid:paidOf(s,t), remaining:rem, date:s.date||"" }); });
+  out.sort((a,b) => (a.date||"") < (b.date||"") ? -1 : 1);
+  return out;
+}
+function totalOutstanding(){ return outstandingList().reduce((sum,x) => sum + x.remaining, 0); }
+function collectedInRange(inRange){
+  let sum = 0;
+  state.rentals.forEach(r => paymentsOf(r, rentalTotal(r), "rentDate").forEach(p => { if (inRange(p.date)) sum += Number(p.amount)||0; }));
+  state.sales.forEach(s => paymentsOf(s, saleTotal(s), "date").forEach(p => { if (inRange(p.date)) sum += Number(p.amount)||0; }));
+  return sum;
+}
+/* effective rental status: an "active" rental past its due date shows as late */
+function effectiveRentalStatus(r){
+  if (r.status === "active" && r.dueDate && r.dueDate < todayStr()) return "late";
+  return r.status;
+}
+
+/* ---- inventory value summary ---- */
+function inventorySummary(){
+  const groups = {}; const tot = { qty:0, avail:0, saleVal:0, costVal:0, rentVal:0, noPrice:0, hasCost:false };
+  state.inventory.forEach(it => {
+    const key = ((it.type||"").trim()) || "غير مصنف";
+    const q = Number(it.quantity)||0, av = Math.min(q, Math.max(0, availableQtyOf(it)));
+    const sp = Number(it.salePrice)||0, cp = Number(it.costPrice)||0, rp = Number(it.rentPrice)||0;
+    const g = groups[key] || (groups[key] = { type:key, qty:0, avail:0, saleVal:0, costVal:0, rentVal:0 });
+    g.qty += q; g.avail += av; g.saleVal += q*sp; g.costVal += q*cp; g.rentVal += q*rp;
+    tot.qty += q; tot.avail += av; tot.saleVal += q*sp; tot.costVal += q*cp; tot.rentVal += q*rp;
+    if (cp > 0) tot.hasCost = true;
+    if (q > 0 && sp <= 0) tot.noPrice += 1;
+  });
+  const list = Object.keys(groups).map(k => groups[k]).sort((a,b) => b.saleVal - a.saleVal);
+  return { list, tot };
+}
+function fmtNum(n){ return (Number(n)||0).toLocaleString("en-US"); }
+function inventorySummaryHtml(){
+  if (!state.invLoaded || state.inventory.length === 0) return "";
+  const s = inventorySummary();
+  const rows = s.list.map(g =>
+    '<div data-sum-type="'+esc(g.type)+'" style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);cursor:pointer">' +
+      '<div style="min-width:0"><div style="font-weight:700;color:var(--navy);font-size:13.5px">'+esc(g.type)+'</div>' +
+        '<div style="font-size:12px;color:var(--ink-soft);margin-top:2px">'+fmtNum(g.qty)+' قطعة · متاح '+fmtNum(g.avail)+(g.qty-g.avail>0?' · بره '+fmtNum(g.qty-g.avail):'')+'</div></div>' +
+      '<div style="text-align:left;flex-shrink:0"><div style="font-weight:700;color:var(--navy);font-size:14px">'+fmtNum(g.saleVal)+' ج.م</div>' +
+        (g.costVal > 0 ? '<div style="font-size:11px;color:var(--ink-soft)">تكلفة '+fmtNum(g.costVal)+'</div>' : '') + '</div>' +
+    '</div>').join("");
+  return '<div class="card" style="margin-bottom:16px;padding:0;overflow:hidden">' +
+    '<div style="background:var(--navy);padding:14px 16px">' +
+      '<div style="color:var(--gold-soft);font-size:12.5px;margin-bottom:6px">إجمالي المخزون</div>' +
+      '<div style="display:flex;justify-content:space-between;align-items:flex-end;gap:10px">' +
+        '<div><div style="color:#fff;font-size:22px;font-weight:700">'+fmtNum(s.tot.qty)+' <span style="font-size:12px;font-weight:400;color:rgba(255,255,255,.65)">قطعة</span></div>' +
+          '<div style="color:rgba(255,255,255,.65);font-size:12px;margin-top:2px">متاح '+fmtNum(s.tot.avail)+' · بره '+fmtNum(s.tot.qty-s.tot.avail)+'</div></div>' +
+        '<div style="text-align:left"><div style="color:var(--gold-soft);font-size:11px">القيمة بسعر البيع</div><div style="color:#fff;font-size:19px;font-weight:700">'+fmtNum(s.tot.saleVal)+' ج.م</div>' +
+          (s.tot.hasCost ? '<div style="color:rgba(255,255,255,.65);font-size:11.5px;margin-top:2px">بسعر التكلفة '+fmtNum(s.tot.costVal)+' ج.م</div>' : '') + '</div>' +
+      '</div></div>' +
+    '<div style="padding:4px 16px 10px">' + rows +
+      (s.tot.noPrice > 0 ? '<div style="font-size:11.5px;color:var(--amber);padding-top:9px">⚠ '+s.tot.noPrice+' صنف من غير سعر بيع — مش محسوبين في القيمة</div>' : '') +
+      '<div style="font-size:11px;color:var(--ink-soft);padding-top:6px">دوس على أي تصنيف عشان تفلتر المخزون عليه</div>' +
+    '</div></div>';
+}
+
+/* ---- theme / backgrounds ---- */
+function svgUri(svg){ return "url('data:image/svg+xml;utf8," + encodeURIComponent(svg) + "')"; }
+const THEME_PRESETS = [
+  { key:"none", label:"سادة", css:"", ov:1 },
+  { key:"pinstripe", label:"بنسترايب", size:"28px 28px", ov:0.15,
+    css: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><rect width="28" height="28" fill="#F6F2E7"/><rect x="3" width="1.2" height="28" fill="#0B0B0C" opacity=".09"/><rect x="17" width=".8" height="28" fill="#C9A227" opacity=".22"/></svg>') },
+  { key:"herring", label:"قماش هيرينجبون", size:"40px 40px", ov:0.15,
+    css: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#F6F2E7"/><path d="M0 10 10 0 20 10 30 0 40 10M0 30 10 20 20 30 30 20 40 30" fill="none" stroke="#0B0B0C" stroke-opacity=".09" stroke-width="1.2"/></svg>') },
+  { key:"goldgrid", label:"شبكة ذهبية", size:"44px 44px", ov:0.15,
+    css: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44"><rect width="44" height="44" fill="#F6F2E7"/><path d="M0 0 44 44M44 0 0 44" stroke="#C9A227" stroke-opacity=".16" stroke-width="1"/></svg>') },
+  { key:"dots", label:"نقط", size:"16px 16px", ov:0.15,
+    css: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#F6F2E7"/><circle cx="8" cy="8" r="1.1" fill="#C9A227" fill-opacity=".38"/></svg>') },
+  { key:"linen", label:"كتان", size:"220px 220px", ov:0.1,
+    css: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="220" height="220"><filter id="n"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 .25  0 0 0 0 .22  0 0 0 0 .15  0 0 0 .22 0"/></filter><rect width="220" height="220" fill="#F6F2E7"/><rect width="220" height="220" filter="url(#n)"/></svg>') },
+];
+function applyTheme(t){
+  t = t || state.theme || {};
+  const root = document.documentElement.style;
+  let img = "none", size = "auto", rep = "repeat";
+  const custom = t.preset === "custom" && t.image;
+  if (custom){ img = 'url("' + t.image + '")'; size = "cover"; rep = "no-repeat"; }
+  else {
+    const p = THEME_PRESETS.find(x => x.key === t.preset);
+    if (p && p.css){ img = p.css; size = p.size || "auto"; }
+  }
+  root.setProperty("--bg-img", img);
+  root.setProperty("--bg-size", size);
+  root.setProperty("--bg-rep", rep);
+  root.setProperty("--bg-ov", String(t.ov == null || t.ov === "" ? 0.9 : t.ov));
+  root.setProperty("--auth-img", custom ? img : "none");
+}
+function resizeImageFile(file, maxW, cb){
+  const fr = new FileReader();
+  fr.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const sc = Math.min(1, maxW / img.width);
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      let q = 0.72, d = c.toDataURL("image/jpeg", q);
+      while (d.length > 650000 && q > 0.3){ q -= 0.1; d = c.toDataURL("image/jpeg", q); }
+      cb(d);
+    };
+    img.onerror = () => cb("");
+    img.src = fr.result;
+  };
+  fr.readAsDataURL(file);
+}
+
 const RENTAL_STATUS = [
   { value:"active", label:"مؤجرة", color:"var(--amber)", bg:"var(--amber-bg)" },
   { value:"late", label:"متأخرة", color:"var(--red)", bg:"var(--red-bg)" },
@@ -432,6 +588,7 @@ const state = {
   profitsFrom:"", profitsTo:"",
   reportsFrom:"", reportsTo:"",
   modal:null, usersCache:[],
+  theme:{ preset:"none", ov:0.9, image:"" },
   online:true,
 };
 
@@ -469,6 +626,11 @@ async function boot(){
   document.getElementById("app").innerHTML = '<div class="auth-wrap"><div style="color:rgba(255,255,255,0.7);text-align:center">' + icon("cloud",30,"var(--gold)") + '<div style="margin-top:10px">جاري الاتصال بالسحابة...</div></div></div>';
   try {
     const shop = await fsGetDoc("config", "shop");
+    try {
+      const th = await fsGetDoc("config", "theme");
+      if (th){ state.theme = { preset: th.preset || "none", ov: (th.ov === "" || th.ov == null) ? 0.9 : Number(th.ov), image: th.image || "" }; }
+      applyTheme(state.theme);
+    } catch(eT){}
     if (shop){
       state.bootPhase = "login";
       state.shopName = shop.shopName || "";
@@ -587,7 +749,8 @@ let pollTimer = null;
 function subscribeData(){
   pollOnce();
   if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(pollOnce, 4000);
+  pollTimer = setInterval(() => { if (!document.hidden) pollOnce(); }, 6000);
+  if (!window.__tuxVis){ window.__tuxVis = true; document.addEventListener("visibilitychange", () => { if (!document.hidden && state.authed) pollOnce(); }); }
 }
 async function pollOnce(){
   try {
@@ -661,7 +824,7 @@ function onDataChanged(){
 function renderShell(){
   const current = MODULES.find(m => m.key === state.view);
   return '' +
-  '<div id="app-inner" style="display:flex;min-height:100vh;background:var(--cream)">' +
+  '<div id="app-inner" style="display:flex;min-height:100vh;background:transparent">' +
     (state.mobileOpen ? '<div class="sidebar-overlay show" id="sbOverlay"></div>' : '') +
     renderSidebar() +
     '<div class="main">' +
@@ -691,7 +854,8 @@ function renderSidebar(){
       '</div></div></div>' +
     '<div style="padding:0 14px">'+tapeRule()+'</div>' +
     '<nav style="flex:1;overflow-y:auto;padding:10px">' + items + '</nav>' +
-    (isAdmin() ? '<div style="padding:0 14px"><button class="sidebar-foot-btn" id="btnUsers" style="margin-bottom:8px">'+icon("users",15)+' إدارة المستخدمين والصلاحيات</button></div>' : '') +
+    (isAdmin() ? '<div style="padding:0 14px"><button class="sidebar-foot-btn" id="btnUsers" style="margin-bottom:8px">'+icon("users",15)+' إدارة المستخدمين والصلاحيات</button>' +
+      '<button class="sidebar-foot-btn" id="btnTheme" style="margin-bottom:8px">'+icon("gift",15)+' المظهر والخلفية</button></div>' : '') +
     '<div style="padding:0 14px 14px"><button class="sidebar-foot-btn" id="btnLogout">'+icon("logout",15)+' تسجيل الخروج</button></div>' +
   '</div>';
 }
@@ -759,10 +923,10 @@ function greetingText(){
 function quickAdd(kind){
   if (kind === "rental"){
     state.view = "rental"; render();
-    openModal({ type:"rental", data:{ id:uid(), customerName:"", itemId:"", itemDesc:"", rentDate:todayStr(), dueDate:"", price:"", deposit:"", status:"active", notes:"", stockAdjusted:false } });
+    openModal({ type:"rental", data:newRentalData() });
   } else if (kind === "sale"){
     state.view = "sales"; render();
-    openModal({ type:"sale", data:{ id:uid(), customerName:"", itemId:"", itemDesc:"", quantity:1, unitPrice:"", total:"", date:todayStr(), notes:"" } });
+    openModal({ type:"sale", data:newSaleData() });
   } else if (kind === "customer"){
     state.view = "customers"; render();
     openModal({ type:"customer", data:{ id:uid(), name:"", phone:"", measurements:"", notes:"" } });
@@ -844,14 +1008,15 @@ function renderDashboard(){
     return pageHeader("dashboard","نظرة عامة","ملخص سريع لحالة المحل") +
       '<div class="empty">'+icon("cloud",30,"var(--line)")+'<div style="margin-top:10px;font-size:14px">جاري تحميل البيانات من السحابة...</div></div>';
   }
-  const total = state.inventory.length;
-  const rented = state.inventory.filter(i => i.status === "rented").length;
+  const total = state.inventory.reduce((sum,i) => sum + (Number(i.quantity)||0), 0);
+  const rented = state.rentalsLoaded ? state.rentals.filter(r => { const e = effectiveRentalStatus(r); return e === "active" || e === "late"; }).length : state.inventory.filter(i => i.status === "rented").length;
+  const lateCount = state.rentals.filter(r => effectiveRentalStatus(r) === "late").length;
   const available = state.inventory.reduce((sum,i) => sum + availableQtyOf(i), 0);
   const lowStock = state.inventory.filter(i => availableQtyOf(i) <= 2).length;
   const cards = [
     { label:"إجمالي القطع", value:total, icon:"package", view:"inventory", color:"var(--navy)" },
     { label:"متاحة الآن", value:available, icon:"check", color:"var(--green)" },
-    { label:"مؤجرة حالياً", value:rented, icon:"shirt", color:"var(--amber)" },
+    { label:"مؤجرة حالياً", value:rented, icon:"shirt", view:"rental", color:"var(--amber)" },
     { label:"عدد العملاء", value:state.customers.length, icon:"users", view:"customers", color:"#5B6FA6" },
   ];
   let cardsHtml = "";
@@ -870,6 +1035,9 @@ function renderDashboard(){
   const rentalsMonth = state.rentals.filter(r => monthKeyOf(r.rentDate) === thisMonth).reduce((sum,r) => sum + (Number(r.price)||0), 0);
   const expensesMonth = state.expenses.filter(x => monthKeyOf(x.date) === thisMonth).reduce((sum,x) => sum + (Number(x.amount)||0), 0);
   const netMonth = salesMonth + rentalsMonth - expensesMonth;
+  const collectedToday = collectedInRange(d => d === today);
+  const outstandingTotal = totalOutstanding();
+  const invSum = inventorySummary();
   const totalOwedSuppliers = state.suppliers.reduce((sum,s) => { const b = supplierBalance(s.name); return sum + (b>0?b:0); }, 0);
 
   const quickActions = [
@@ -900,6 +1068,16 @@ function renderDashboard(){
         '<span style="color:rgba(255,255,255,0.7);font-size:12.5px">صافي الربح التقديري هذا الشهر</span>' +
         '<span style="color:'+(netMonth>=0?"#7CD992":"#F0A0A0")+';font-weight:700;font-size:14px">'+netMonth+' ج.م</span>' +
       '</div>' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12)">' +
+        '<span style="color:rgba(255,255,255,0.7);font-size:12.5px">المحصّل فعلياً اليوم (كاش)</span>' +
+        '<span style="color:#7CD992;font-weight:700;font-size:14px">'+collectedToday+' ج.م</span>' +
+      '</div>' +
+      (outstandingTotal > 0 ? '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12);cursor:pointer" data-view="reports">' +
+        '<span style="color:rgba(255,255,255,0.7);font-size:12.5px">متبقي عند العملاء (عربون/آجل)</span>' +
+        '<span style="color:#F0C070;font-weight:700;font-size:14px">'+outstandingTotal+' ج.م</span></div>' : '') +
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12);cursor:pointer" data-view="inventory">' +
+        '<span style="color:rgba(255,255,255,0.7);font-size:12.5px">قيمة المخزون (بسعر البيع)</span>' +
+        '<span style="color:#fff;font-weight:700;font-size:14px">'+fmtNum(invSum.tot.saleVal)+' ج.م</span></div>' +
       (totalOwedSuppliers > 0 ? '<div style="display:flex;justify-content:space-between;align-items:center;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12);cursor:pointer" data-view="accounts">'+
         '<span style="color:rgba(255,255,255,0.7);font-size:12.5px">إجمالي المستحق للموردين</span>'+
         '<span style="color:#F0A0A0;font-weight:700;font-size:14px">'+totalOwedSuppliers+' ج.م</span></div>' : '') +
@@ -913,6 +1091,8 @@ function renderDashboard(){
     '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:16px">'+cardsHtml+'</div>' +
     (lowStock > 0 ? '<div class="card" style="background:var(--amber-bg);border-color:var(--gold);display:flex;align-items:center;gap:10px;margin-bottom:16px">'+
       icon("warn",17,"var(--amber)")+'<div style="font-size:13px;color:#6b4e0a">في '+lowStock+' صنف الكمية فيه وصلت 2 أو أقل — راجع المخزون</div></div>' : '') +
+    (lateCount > 0 ? '<div class="card" style="background:var(--red-bg);border-color:var(--red);display:flex;align-items:center;gap:10px;margin-bottom:16px;cursor:pointer" data-view="rental">'+
+      icon("warn",17,"var(--red)")+'<div style="font-size:13px;color:var(--red)">في '+lateCount+' إيجار عدّى ميعاد الإرجاع — دوس هنا وراجعهم</div></div>' : '') +
     financeBlock +
     topSellerBlock +
     '<div class="card" style="margin-bottom:14px">' +
@@ -981,6 +1161,7 @@ function renderInventory(){
   distinctTypes().forEach(t => typeOptions += '<option'+(state.invType===t?" selected":"")+'>'+t+'</option>');
   return pageHeader("package","المخزون", state.inventory.length+" صنف مسجل",
       '<button class="btn-add" id="btnAddItem">'+icon("plus",16)+' صنف واحد</button>') +
+    '<div id="invSummary">'+inventorySummaryHtml()+'</div>' +
     '<button class="btn-add" id="btnBulkAddItem" style="justify-content:center;width:100%;margin-bottom:16px;background:var(--gold);color:var(--navy)">'+icon("plus",16)+' إضافة دفعة ألوان ومقاسات دفعة واحدة</button>' +
     '<div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap">' +
       '<div style="position:relative;flex:1 1 200px">' +
@@ -1057,7 +1238,8 @@ function rentalListHtml(){
       (state.rentals.length===0 ? "لسه مفيش عمليات إيجار — ابدأ بإضافة أول عملية" : "مفيش نتائج مطابقة")+'</div></div>';
   }
   return '<div style="display:flex;flex-direction:column;gap:10px">' + list.map(r => {
-    const st = rentalStatusOf(r.status);
+    const st = rentalStatusOf(effectiveRentalStatus(r));
+    const rtot = rentalTotal(r), rrem = remainingOf(r, rtot), rpaid = paidOf(r, rtot);
     const isOpen = state.expandedRental === r.id;
     const extra = (isOpen && (r.deposit || r.notes)) ? (
       '<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">' +
@@ -1074,8 +1256,10 @@ function rentalListHtml(){
           '</div>' +
           '<div style="font-size:12.5px;color:var(--ink-soft);margin-top:3px">'+esc(r.itemDesc||"—")+'</div>' +
           '<div style="font-size:12px;color:var(--ink-soft);margin-top:2px">من '+esc(r.rentDate||"—")+' لحد '+esc(r.dueDate||"—")+(r.price?' · '+esc(r.price)+' ج.م':'')+'</div>' +
+          (rtot>0 && rrem>0 ? '<div style="font-size:12px;margin-top:3px;color:var(--ink-soft)">مدفوع '+rpaid+' · <b style="color:var(--red)">متبقي '+rrem+' ج.م</b></div>' : '') +
         '</div>' +
         '<div style="display:flex;gap:6px" data-stop="1">' +
+          (rrem>0 ? '<button class="btn-icon" data-collect-rental="'+r.id+'" style="width:auto;padding:0 8px;font-size:11.5px;color:var(--red);border-color:var(--red)">تحصيل</button>' : '') +
           '<button class="btn-icon" data-edit-rental="'+r.id+'">'+icon("pencil",15,"var(--navy)")+'</button>' +
           '<button class="btn-icon" data-del-rental="'+r.id+'">'+icon("trash",15,"var(--red)")+'</button>' +
         '</div>' +
@@ -1106,29 +1290,36 @@ function salesListHtml(){
   }
   if (list.length === 0){
     return '<div class="empty">'+icon("bag",34,"var(--line)")+'<div style="margin-top:10px;font-size:14px">'+
-      (state.sales.length===0 ? "لسه مفيش عمليات بيع — ابدأ بإضافة أول عملية" : "مفيش نتائج مطابقة")+'</div></div>';
+      (state.sales.length===0 ? "لسه مفيش فواتير بيع — ابدأ بأول فاتورة" : "مفيش نتائج مطابقة")+'</div></div>';
   }
   return '<div style="display:flex;flex-direction:column;gap:10px">' + list.map(s => {
-    return '<div class="card row">' +
+    const stot = saleTotal(s), srem = remainingOf(s, stot);
+    return '<div class="card">' +
+      '<div class="row">' +
       '<div style="width:38px;height:38px;border-radius:10px;background:var(--cream);display:flex;align-items:center;justify-content:center;flex-shrink:0">'+icon("bag",17,"var(--navy)")+'</div>' +
       '<div style="flex:1;min-width:0">' +
-        '<div style="font-weight:600;color:var(--navy);font-size:14.5px">'+esc(s.customerName||"عميل مباشر")+'</div>' +
-        '<div style="font-size:12.5px;color:var(--ink-soft);margin-top:3px">'+esc(s.itemDesc||"—")+' × '+esc(s.quantity||1)+(s.date?' · '+esc(s.date):'')+'</div>' +
+        '<div style="font-weight:600;color:var(--navy);font-size:14.5px">'+esc(s.customerName||"عميل مباشر")+(s.invoiceNo?' <span class="badge" style="background:var(--cream);color:var(--ink-soft)">#'+esc(s.invoiceNo)+'</span>':'')+'</div>' +
+        '<div style="font-size:12.5px;color:var(--ink-soft);margin-top:3px">'+esc(saleSummaryText(s))+(s.date?' · '+esc(s.date):'')+'</div>' +
       '</div>' +
       '<div style="text-align:left;flex-shrink:0">' +
-        '<div style="font-weight:700;color:var(--navy);font-size:15px">'+esc(s.total||0)+' ج.م</div>' +
+        '<div style="font-weight:700;color:var(--navy);font-size:15px">'+esc(stot)+' ج.م</div>' +
+        (srem > 0 ? '<div style="font-size:11.5px;color:var(--red);font-weight:600">متبقي '+srem+'</div>' : '') +
       '</div>' +
       '<div style="display:flex;gap:6px;flex-shrink:0">' +
+        '<button class="btn-icon" data-inv-sale="'+s.id+'">'+icon("receipt",15,"var(--navy)")+'</button>' +
         '<button class="btn-icon" data-edit-sale="'+s.id+'">'+icon("pencil",15,"var(--navy)")+'</button>' +
         '<button class="btn-icon" data-del-sale="'+s.id+'">'+icon("trash",15,"var(--red)")+'</button>' +
-      '</div></div>';
+      '</div></div>' +
+      (srem > 0 ? '<button class="btn-secondary" data-collect-sale="'+s.id+'" style="margin-top:10px;padding:8px;font-size:13px;color:var(--red);border-color:var(--red)">تحصيل المتبقي ('+srem+' ج.م)</button>' : '') +
+    '</div>';
   }).join("") + '</div>';
 }
 function renderSales(){
   const totalRevenue = state.sales.reduce((sum,s) => sum + (Number(s.total)||0), 0);
-  return pageHeader("bag","المبيعات", state.sales.length+" عملية بيع",
-      '<button class="btn-add" id="btnAddSale">'+icon("plus",16)+' بيع جديد</button>') +
-    (state.sales.length>0 ? '<div class="card" style="background:var(--navy);border:none;margin-bottom:16px"><div style="color:var(--gold-soft);font-size:13px">إجمالي المبيعات</div><div style="color:#fff;font-size:22px;font-weight:700;margin-top:2px">'+totalRevenue+' ج.م</div></div>' : '') +
+  const salesOwed = state.sales.reduce((sum,s) => sum + remainingOf(s, saleTotal(s)), 0);
+  return pageHeader("bag","المبيعات", state.sales.length+" فاتورة بيع",
+      '<button class="btn-add" id="btnAddSale">'+icon("plus",16)+' فاتورة بيع جديدة</button>') +
+    (state.sales.length>0 ? '<div class="card" style="background:var(--navy);border:none;margin-bottom:16px"><div style="color:var(--gold-soft);font-size:13px">إجمالي المبيعات</div><div style="color:#fff;font-size:22px;font-weight:700;margin-top:2px">'+totalRevenue+' ج.م</div>'+(salesOwed>0?'<div style="color:#F0C070;font-size:12.5px;margin-top:4px">متبقي عند العملاء: '+salesOwed+' ج.م</div>':'')+'</div>' : '') +
     '<div style="position:relative;margin-bottom:16px">' +
       '<span style="position:absolute;right:12px;top:12px">'+icon("search",15,"var(--ink-soft)")+'</span>' +
       '<input class="input" style="padding-right:36px" id="salesSearch" placeholder="ابحث باسم العميل أو الصنف" value="'+esc(state.salesQuery)+'"/></div>' +
@@ -1438,6 +1629,8 @@ function profitsContentHtml(){
   const rentalRevenue = state.rentals.filter(r => inRange(r.rentDate)).reduce((sum,r) => sum + (Number(r.price)||0), 0);
   const totalExpenses = state.expenses.filter(x => inRange(x.date)).reduce((sum,x) => sum + (Number(x.amount)||0), 0);
   const supplierPurchases = state.accountEntries.filter(e => e.type==="purchase" && inRange(e.date)).reduce((sum,e) => sum + (Number(e.amount)||0), 0);
+  const collected = collectedInRange(inRange);
+  const outstanding = totalOutstanding();
   const totalRevenue = salesRevenue + rentalRevenue;
   const totalCosts = totalExpenses + supplierPurchases;
   const net = totalRevenue - totalCosts;
@@ -1446,6 +1639,8 @@ function profitsContentHtml(){
     { label:"إيرادات الإيجار", value:rentalRevenue, icon:"shirt", color:"var(--green)" },
     { label:"المصروفات", value:totalExpenses, icon:"receipt", color:"var(--red)" },
     { label:"مشتريات من الموردين", value:supplierPurchases, icon:"truck", color:"var(--red)" },
+    { label:"المحصّل فعلياً (كاش) في الفترة", value:collected, icon:"wallet", color:"var(--green)" },
+    { label:"متبقي عند العملاء (حالياً)", value:outstanding, icon:"warn", color:"var(--amber)" },
   ];
   let cardsHtml = "";
   cards.forEach(c => {
@@ -1481,8 +1676,8 @@ function reportsContentHtml(){
   const hasRange = from || to;
   const inRange = (d) => !hasRange || inDateRange(d, from, to);
 
-  const activeRentals = state.rentals.filter(r => r.status==="active" || r.status==="late").length;
-  const lateRentals = state.rentals.filter(r => r.status==="late").length;
+  const activeRentals = state.rentals.filter(r => { const e = effectiveRentalStatus(r); return e==="active" || e==="late"; }).length;
+  const lateRentals = state.rentals.filter(r => effectiveRentalStatus(r)==="late").length;
   const pendingTailor = state.tailorOrders.filter(t => t.status==="pending").length;
   const readyTailor = state.tailorOrders.filter(t => t.status==="ready").length;
   const lowStockItems = state.inventory.filter(i => availableQtyOf(i) <= 2);
@@ -1500,6 +1695,15 @@ function reportsContentHtml(){
   rentalsInRange.forEach(r => { const k = r.itemDesc || "—"; rentCount[k] = (rentCount[k]||0) + 1; });
   const topRented = Object.keys(rentCount).sort((a,b) => rentCount[b]-rentCount[a]).slice(0,5);
 
+  const owed = outstandingList();
+  const owedTotal = owed.reduce((sum,x) => sum + x.remaining, 0);
+  const owedHtml = owed.length === 0 ? '<div style="font-size:12.5px;color:var(--ink-soft)">مفيش متبقي عند أي عميل ✓</div>' :
+    owed.slice(0,12).map(function(x,idx){
+      return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;'+(idx<Math.min(owed.length,12)-1?'border-bottom:1px solid var(--line)':'')+'">' +
+        '<div style="min-width:0"><div style="font-size:13px;color:var(--ink);font-weight:600">'+esc(x.name)+' <span style="font-size:11px;color:var(--ink-soft);font-weight:400">'+(x.kind==="rental"?"إيجار":"بيع")+(x.date?" · "+esc(x.date):"")+'</span></div>' +
+          '<div style="font-size:11.5px;color:var(--ink-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(x.desc)+'</div></div>' +
+        '<b style="font-size:13px;color:var(--red);flex-shrink:0">'+x.remaining+' ج.م</b></div>';
+    }).join("") + (owed.length>12 ? '<div style="font-size:11.5px;color:var(--ink-soft);padding-top:8px">و '+(owed.length-12)+' حالة تانية…</div>' : '');
   const statCards = [
     { label:"عمليات إيجار نشطة", value:activeRentals, icon:"shirt", color:"var(--amber)" },
     { label:"إيجارات متأخرة", value:lateRentals, icon:"warn", color:"var(--red)" },
@@ -1567,6 +1771,10 @@ function reportsContentHtml(){
       topRentedHtml +
     '</div>' +
     '<div class="card" style="margin-bottom:16px">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><span style="font-weight:700;color:var(--navy);font-size:14px">مديونيات العملاء (المتبقي)</span><b style="color:var(--red);font-size:14px">'+owedTotal+' ج.م</b></div>' +
+      owedHtml +
+    '</div>' +
+    '<div class="card" style="margin-bottom:16px">' +
       '<div style="font-weight:700;color:var(--navy);font-size:14px;margin-bottom:10px">أصناف محتاجة تجديد مخزون</div>' +
       lowStockHtml +
     '</div>' +
@@ -1630,10 +1838,13 @@ function renderModalInto(){
   else if (m.type === "expense") host.innerHTML = renderExpenseModal(m.data);
   else if (m.type === "package") host.innerHTML = renderPackageModal(m.data);
   else if (m.type === "users") host.innerHTML = renderUsersModal();
+  else if (m.type === "theme") host.innerHTML = renderThemeModal();
+  else if (m.type === "collect") host.innerHTML = renderCollectModal(m);
+  else if (m.type === "invoice") host.innerHTML = renderInvoiceModal(m);
   else if (m.type === "confirmDeleteItem") host.innerHTML = confirmHtml("هل تريد حذف هذا الصنف من المخزون؟");
   else if (m.type === "confirmDeleteCust") host.innerHTML = confirmHtml("هل تريد حذف بيانات هذا العميل؟");
   else if (m.type === "confirmDeleteRental") host.innerHTML = confirmHtml("هل تريد حذف عملية الإيجار دي؟");
-  else if (m.type === "confirmDeleteSale") host.innerHTML = confirmHtml("هل تريد حذف عملية البيع دي؟");
+  else if (m.type === "confirmDeleteSale") host.innerHTML = confirmHtml("هل تريد حذف فاتورة البيع دي؟ الكميات هترجع للمخزون.");
   else if (m.type === "confirmDeleteTailor") host.innerHTML = confirmHtml("هل تريد حذف طلب الترزي ده؟");
   else if (m.type === "confirmDeleteSupplier") host.innerHTML = confirmHtml("هل تريد حذف بيانات هذا المورد؟");
   else if (m.type === "confirmDeleteAccount") host.innerHTML = confirmHtml("هل تريد حذف حركة الحساب دي؟");
@@ -1684,6 +1895,7 @@ function renderBulkItemModal(){
         '<div style="flex:1"><label class="label">سعر الإيجار (اختياري)</label><input class="input" id="bm_rentprice" type="number" min="0" placeholder="ج.م"/></div>' +
         '<div style="flex:1"><label class="label">سعر البيع (اختياري)</label><input class="input" id="bm_saleprice" type="number" min="0" placeholder="ج.م"/></div>' +
       '</div>' +
+      '<div><label class="label">سعر التكلفة / الشراء (اختياري)</label><input class="input" id="bm_costprice" type="number" min="0" placeholder="ج.م"/></div>' +
       '<div id="bm_preview" style="font-size:12.5px;color:var(--ink-soft);background:var(--cream);border-radius:8px;padding:10px 12px">اختار لون وحدد مقاساته وكميته وهيبان هنا عدد الأصناف اللي هتتضاف</div>' +
       '<div id="bm_err" class="err" style="display:none"></div>' +
       '<button class="btn-primary" id="bm_save">إضافة كل الأصناف</button>' +
@@ -1713,10 +1925,42 @@ function renderItemModal(item){
         '<div style="flex:1"><label class="label">سعر الإيجار (اختياري)</label><input class="input" id="m_rentprice" type="number" min="0" value="'+esc(item.rentPrice)+'" placeholder="ج.م"/></div>' +
         '<div style="flex:1"><label class="label">سعر البيع (اختياري)</label><input class="input" id="m_saleprice" type="number" min="0" value="'+esc(item.salePrice)+'" placeholder="ج.م"/></div>' +
       '</div>' +
+      '<div><label class="label">سعر التكلفة / الشراء (اختياري — لحساب قيمة المخزون)</label><input class="input" id="m_costprice" type="number" min="0" value="'+esc(item.costPrice)+'" placeholder="ج.م"/></div>' +
       '<div id="m_err" class="err" style="display:none"></div>' +
       '<button class="btn-primary" id="m_save">حفظ</button>' +
     '</div>';
   return modalShellHtml(item.name ? "تعديل الصنف" : "إضافة صنف جديد", body) + '<input type="hidden" id="m_id" value="'+item.id+'"/>';
+}
+
+/* ---- theme modal ---- */
+function themeTilesHtml(){
+  const d = state.themeDraft || state.theme;
+  let h = '';
+  THEME_PRESETS.forEach(p => {
+    h += '<div class="theme-tile'+(d.preset===p.key?' sel':'')+'" data-theme-preset="'+p.key+'" style="background-image:'+(p.css||'none')+';background-size:'+(p.size||'auto')+'"><span>'+p.label+'</span></div>';
+  });
+  if (d.image){
+    h += '<div class="theme-tile'+(d.preset==="custom"?' sel':'')+'" data-theme-preset="custom" style="background-image:url(\''+d.image+'\');background-size:cover;background-position:center"><span>صورتك</span></div>';
+  }
+  return h;
+}
+function renderThemeModal(){
+  const d = state.themeDraft || state.theme;
+  const body = '' +
+    '<div style="display:flex;flex-direction:column;gap:14px">' +
+      '<div style="font-size:12.5px;color:var(--ink-soft)">اختار خلفية للسيستم. التغيير بيظهر لكل المستخدمين على كل الأجهزة.</div>' +
+      '<div id="themeTiles" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">'+themeTilesHtml()+'</div>' +
+      '<div><label class="label">ارفع صورة خلفية من جهازك (صورة المحل مثلاً)</label>' +
+        '<input class="input" type="file" id="themeFile" accept="image/*"/>' +
+        '<div id="themeFileMsg" style="font-size:11.5px;color:var(--ink-soft);margin-top:5px"></div></div>' +
+      '<div><label class="label">قوة الطبقة الفاتحة فوق الخلفية: <span id="themeOvVal">'+Math.round((d.ov==null?0.9:d.ov)*100)+'%</span></label>' +
+        '<input type="range" id="themeOv" min="0" max="97" value="'+Math.round((d.ov==null?0.9:d.ov)*100)+'" style="width:100%"/>' +
+        '<div style="font-size:11.5px;color:var(--ink-soft)">كل ما زودتها الكلام والكروت بتبقى أوضح، وكل ما قللتها الصورة بتظهر أكتر.</div></div>' +
+      '<div id="themeErr" class="err" style="display:none"></div>' +
+      '<button class="btn-primary" id="themeSave">حفظ</button>' +
+      '<button class="btn-secondary" id="themeCancel">إلغاء</button>' +
+    '</div>';
+  return modalShellHtml("المظهر والخلفية", body);
 }
 
 /* ---- customer modal ---- */
@@ -1799,8 +2043,8 @@ function renderPackageModal(p){
 }
 
 /* ---- rental modal ---- */
-function inventoryPickerOptions(selectedId){
-  let opts = '<option value=""'+(!selectedId?" selected":"")+'>-- اختار من المخزون (اختياري) --</option>';
+function inventoryPickerOptions(selectedId, placeholder){
+  let opts = '<option value=""'+(!selectedId?" selected":"")+'>'+(placeholder || "-- اختار من المخزون (اختياري) --")+'</option>';
   const sorted = state.inventory.slice().sort((a,b) => {
     const ta = (a.type||""), tb = (b.type||"");
     if (ta !== tb) return ta < tb ? -1 : 1;
@@ -1818,6 +2062,7 @@ function inventoryPickerOptions(selectedId){
 }
 
 function renderRentalModal(r){
+  const rExists = state.rentals.some(x => x.id === r.id);
   let statusOpts = RENTAL_STATUS.map(s => '<option value="'+s.value+'"'+(r.status===s.value?" selected":"")+'>'+s.label+'</option>').join("");
   const body = '' +
     '<div style="display:flex;flex-direction:column;gap:12px">' +
@@ -1830,7 +2075,13 @@ function renderRentalModal(r){
       '</div>' +
       '<div style="display:flex;gap:10px">' +
         '<div style="flex:1"><label class="label">سعر الإيجار</label><input class="input" id="m_rprice" type="number" min="0" value="'+esc(r.price)+'" placeholder="ج.م"/></div>' +
-        '<div style="flex:1"><label class="label">التأمين (اختياري)</label><input class="input" id="m_rdeposit" type="number" min="0" value="'+esc(r.deposit)+'" placeholder="ج.م"/></div>' +
+        '<div style="flex:1"><label class="label">تأمين يُرد للعميل (اختياري)</label><input class="input" id="m_rdeposit" type="number" min="0" value="'+esc(r.deposit)+'" placeholder="ج.م"/></div>' +
+      '</div>' +
+      '<div style="background:var(--cream);border:1px solid var(--line);border-radius:12px;padding:12px">' +
+        '<label class="label">العربون / المدفوع من سعر الإيجار</label>' +
+        '<div style="display:flex;gap:8px"><input class="input" id="m_rpaid" type="number" min="0" value="'+esc(rExists ? paidOf(r, r.price) : (r.paid===undefined?"":r.paid))+'" placeholder="0" style="flex:1"/>' +
+        '<button type="button" class="btn-secondary" id="m_rpayfull" style="width:auto;padding:0 14px;font-size:13px">دفع كامل</button></div>' +
+        '<div style="display:flex;justify-content:space-between;margin-top:8px;font-size:13px"><span style="color:var(--ink-soft)">المتبقي على العميل</span><b id="m_rrem" style="color:var(--green)">0 ج.م</b></div>' +
       '</div>' +
       '<div><label class="label">الحالة</label><select class="input" id="m_rstatus">'+statusOpts+'</select></div>' +
       '<div><label class="label">ملاحظات</label><textarea class="input" id="m_rnotes" style="min-height:56px;resize:vertical" placeholder="أي ملاحظات إضافية">'+esc(r.notes)+'</textarea></div>' +
@@ -1840,23 +2091,116 @@ function renderRentalModal(r){
   return modalShellHtml(r.customerName ? "تعديل عملية الإيجار" : "إيجار جديد", body) + '<input type="hidden" id="m_rid" value="'+r.id+'"/><input type="hidden" id="m_r_stockadjusted" value="'+(r.stockAdjusted?"true":"false")+'"/>';
 }
 
-/* ---- sale modal ---- */
+/* ---- sale modal (multi-line invoice) ---- */
+function saleLineHtml(l){
+  const q = (l.qty === undefined || l.qty === "") ? 1 : l.qty;
+  return '<div class="sline" style="border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--cream)">' +
+    '<div style="display:flex;gap:6px;margin-bottom:8px"><select class="input s-item" style="flex:1">'+inventoryPickerOptions(l.itemId, "-- اختار الصنف من المخزون --")+'</select>' +
+    '<button type="button" class="btn-icon s-del" style="flex-shrink:0;width:42px;height:auto">'+icon("trash",15,"var(--red)")+'</button></div>' +
+    '<input class="input s-desc" style="margin-bottom:8px" value="'+esc(l.desc)+'" placeholder="وصف الصنف (بيتكتب تلقائي لما تختاره)"/>' +
+    '<div style="display:flex;gap:8px;align-items:flex-end">' +
+      '<div style="flex:1"><label class="label" style="font-size:11.5px">الكمية</label><input class="input s-qty" type="number" min="1" value="'+esc(q)+'"/></div>' +
+      '<div style="flex:1.2"><label class="label" style="font-size:11.5px">سعر القطعة</label><input class="input s-price" type="number" min="0" value="'+esc(l.unitPrice)+'" placeholder="ج.م"/></div>' +
+      '<div style="flex:1;text-align:left"><div class="label" style="font-size:11.5px">الإجمالي</div><div class="s-lt" style="font-weight:700;color:var(--navy);padding:11px 0">0</div></div>' +
+    '</div>' +
+    '<div class="s-warn" style="display:none;font-size:11.5px;color:var(--amber);margin-top:6px">⚠ صنف خارج المخزون — مش هيتخصم من الكميات</div>' +
+  '</div>';
+}
 function renderSaleModal(s){
+  const exists = state.sales.some(x => x.id === s.id);
+  let lines = saleLinesOf(s);
+  if (!lines.length) lines = [{ itemId:"", desc:"", qty:1, unitPrice:"" }];
+  const paidVal = exists ? paidOf(s, s.total) : (s.paid === undefined ? "" : s.paid);
   const body = '' +
     '<div style="display:flex;flex-direction:column;gap:12px">' +
-      '<div><label class="label">اسم العميل (اختياري)</label><input class="input" id="m_scust" value="'+esc(s.customerName)+'" placeholder="عميل مباشر"/></div>' +
-      '<div><label class="label">اختار الصنف من المخزون</label><select class="input" id="m_sitemsel">'+inventoryPickerOptions(s.itemId)+'</select></div>' +
-      '<div><label class="label">وصف الصنف المباع</label><input class="input" id="m_sitem" value="'+esc(s.itemDesc)+'" placeholder="مثال: قميص أبيض مقاس L"/></div>' +
       '<div style="display:flex;gap:10px">' +
-        '<div style="flex:1"><label class="label">الكمية</label><input class="input" id="m_sqty" type="number" min="1" value="'+esc(s.quantity||1)+'"/></div>' +
-        '<div style="flex:1"><label class="label">سعر القطعة</label><input class="input" id="m_sprice" type="number" min="0" value="'+esc(s.unitPrice)+'" placeholder="ج.م"/></div>' +
+        '<div style="flex:1.4"><label class="label">اسم العميل (اختياري)</label><input class="input" id="m_scust" value="'+esc(s.customerName)+'" placeholder="عميل مباشر"/></div>' +
+        '<div style="flex:1"><label class="label">التاريخ</label><input class="input" id="m_sdate" type="date" value="'+esc(s.date)+'"/></div>' +
       '</div>' +
-      '<div><label class="label">التاريخ</label><input class="input" id="m_sdate" type="date" value="'+esc(s.date)+'"/></div>' +
+      '<div style="font-size:13px;font-weight:700;color:var(--navy)">المنتجات في الفاتورة</div>' +
+      '<div id="m_slines" style="display:flex;flex-direction:column;gap:10px">' + lines.map(saleLineHtml).join("") + '</div>' +
+      '<button type="button" class="btn-secondary" id="m_saddline">'+'+ إضافة منتج تاني للفاتورة</button>' +
+      '<div style="display:flex;gap:10px;align-items:flex-end">' +
+        '<div style="flex:1"><label class="label">خصم (اختياري)</label><input class="input" id="m_sdisc" type="number" min="0" value="'+esc(s.discount)+'" placeholder="ج.م"/></div>' +
+        '<div style="flex:1;text-align:left"><div class="label">إجمالي المنتجات</div><div id="m_ssub" style="font-weight:700;color:var(--navy);padding:11px 0">0 ج.م</div></div>' +
+      '</div>' +
+      '<div style="background:var(--navy);border-radius:12px;padding:12px 14px;display:flex;justify-content:space-between;align-items:center">' +
+        '<span style="color:var(--gold-soft);font-size:13px">إجمالي الفاتورة</span><b id="m_stotal" style="color:#fff;font-size:20px">0 ج.م</b></div>' +
+      '<div style="background:var(--cream);border:1px solid var(--line);border-radius:12px;padding:12px">' +
+        '<label class="label">المدفوع / العربون</label>' +
+        '<div style="display:flex;gap:8px"><input class="input" id="m_spaid" type="number" min="0" value="'+esc(paidVal)+'" placeholder="0" style="flex:1"/>' +
+        '<button type="button" class="btn-secondary" id="m_spayfull" style="width:auto;padding:0 14px;font-size:13px">دفع كامل</button></div>' +
+        '<div style="display:flex;justify-content:space-between;margin-top:8px;font-size:13px"><span style="color:var(--ink-soft)">المتبقي على العميل</span><b id="m_srem" style="color:var(--green)">0 ج.م</b></div>' +
+      '</div>' +
       '<div><label class="label">ملاحظات</label><textarea class="input" id="m_snotes" style="min-height:56px;resize:vertical" placeholder="أي ملاحظات إضافية">'+esc(s.notes)+'</textarea></div>' +
       '<div id="m_serr" class="err" style="display:none"></div>' +
-      '<button class="btn-primary" id="m_ssave">حفظ</button>' +
+      '<button class="btn-primary" id="m_ssave">حفظ الفاتورة</button>' +
     '</div>';
-  return modalShellHtml(s.itemDesc ? "تعديل عملية البيع" : "بيع جديد", body) + '<input type="hidden" id="m_sid" value="'+s.id+'"/>';
+  return modalShellHtml(exists ? "تعديل فاتورة بيع"+(s.invoiceNo?" #"+s.invoiceNo:"") : "فاتورة بيع جديدة", body) + '<input type="hidden" id="m_sid" value="'+s.id+'"/>';
+}
+
+/* ---- collect payment modal ---- */
+function renderCollectModal(m){
+  const rec = (m.kind === "rental" ? state.rentals : state.sales).find(x => x.id === m.id);
+  if (!rec) return "";
+  const total = m.kind === "rental" ? rentalTotal(rec) : saleTotal(rec);
+  const paid = paidOf(rec, total), rem = Math.max(0, total - paid);
+  const pays = paymentsOf(rec, total, m.kind === "rental" ? "rentDate" : "date");
+  const body = '' +
+    '<div style="display:flex;flex-direction:column;gap:12px">' +
+      '<div style="font-size:13.5px;color:var(--navy);font-weight:700">'+esc(m.kind==="rental" ? (rec.customerName||"بدون اسم")+" — "+(rec.itemDesc||"") : (rec.customerName||"عميل مباشر")+" — "+saleSummaryText(rec))+'</div>' +
+      '<div style="display:flex;gap:8px;text-align:center">' +
+        '<div class="card" style="flex:1;padding:10px"><div style="font-size:11px;color:var(--ink-soft)">الإجمالي</div><b>'+total+'</b></div>' +
+        '<div class="card" style="flex:1;padding:10px"><div style="font-size:11px;color:var(--ink-soft)">المدفوع</div><b style="color:var(--green)">'+paid+'</b></div>' +
+        '<div class="card" style="flex:1;padding:10px"><div style="font-size:11px;color:var(--ink-soft)">المتبقي</div><b style="color:var(--red)">'+rem+'</b></div>' +
+      '</div>' +
+      (pays.length ? '<div style="font-size:12px;color:var(--ink-soft)">الدفعات السابقة: '+pays.map(p => esc(p.amount)+' ج.م'+(p.date?' ('+esc(p.date)+')':'')).join(" · ")+'</div>' : '') +
+      (rem > 0 ? (
+        '<div style="display:flex;gap:10px"><div style="flex:1"><label class="label">المبلغ المحصّل</label><input class="input" id="m_colamt" type="number" min="1" max="'+rem+'" value="'+rem+'"/></div>' +
+        '<div style="flex:1"><label class="label">التاريخ</label><input class="input" id="m_coldate" type="date" value="'+todayStr()+'"/></div></div>' +
+        '<div id="m_colerr" class="err" style="display:none"></div>' +
+        '<button class="btn-primary" id="m_colsave">تسجيل الدفعة</button>'
+      ) : '<div style="text-align:center;color:var(--green);font-weight:700">✓ الفاتورة مدفوعة بالكامل</div>') +
+    '</div>';
+  return modalShellHtml("تحصيل دفعة", body) + '<input type="hidden" id="m_colkind" value="'+m.kind+'"/><input type="hidden" id="m_colid" value="'+m.id+'"/>';
+}
+
+/* ---- invoice view / print / whatsapp ---- */
+function invoiceInnerHtml(s){
+  const ls = saleLinesOf(s);
+  const total = saleTotal(s), paid = paidOf(s,total), rem = Math.max(0,total-paid);
+  const sub = ls.reduce((sum,l) => sum + (Number(l.qty)||0)*(Number(l.unitPrice)||0), 0);
+  const disc = Number(s.discount)||0;
+  const rows = ls.map(l => '<tr><td style="padding:6px 4px;border-bottom:1px solid #e6e0ce">'+esc(l.desc)+'</td><td style="text-align:center;border-bottom:1px solid #e6e0ce">'+esc(l.qty)+'</td><td style="text-align:center;border-bottom:1px solid #e6e0ce">'+esc(l.unitPrice||0)+'</td><td style="text-align:left;border-bottom:1px solid #e6e0ce">'+((Number(l.qty)||0)*(Number(l.unitPrice)||0))+'</td></tr>').join("");
+  return '<div style="text-align:center;margin-bottom:10px"><img src="'+LOGO_SRC+'" style="width:64px;height:64px;border-radius:50%;object-fit:cover"/>' +
+      '<div style="font-weight:700;font-size:17px;margin-top:4px">'+esc(state.shopName||"TUX")+'</div>' +
+      '<div style="font-size:12px;color:#666">فاتورة بيع'+(s.invoiceNo?' رقم #'+esc(s.invoiceNo):'')+' · '+esc(s.date||"")+'</div></div>' +
+    '<div style="font-size:13px;margin-bottom:8px">العميل: <b>'+esc(s.customerName||"عميل مباشر")+'</b></div>' +
+    '<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="background:#f6f2e7"><th style="text-align:right;padding:6px 4px">الصنف</th><th>الكمية</th><th>السعر</th><th style="text-align:left">الإجمالي</th></tr></thead><tbody>'+rows+'</tbody></table>' +
+    '<div style="margin-top:10px;font-size:13px">' +
+      (disc>0 ? '<div style="display:flex;justify-content:space-between"><span>المجموع</span><span>'+sub+' ج.م</span></div><div style="display:flex;justify-content:space-between"><span>الخصم</span><span>- '+disc+' ج.م</span></div>' : '') +
+      '<div style="display:flex;justify-content:space-between;font-weight:700;font-size:15px;margin-top:4px"><span>الإجمالي</span><span>'+total+' ج.م</span></div>' +
+      '<div style="display:flex;justify-content:space-between;margin-top:4px"><span>المدفوع</span><span>'+paid+' ج.م</span></div>' +
+      (rem>0 ? '<div style="display:flex;justify-content:space-between;font-weight:700;color:#a63d40;margin-top:4px"><span>المتبقي</span><span>'+rem+' ج.م</span></div>' : '<div style="text-align:center;color:#4c7a5a;font-weight:700;margin-top:6px">مدفوعة بالكامل ✓</div>') +
+    '</div><div style="text-align:center;font-size:11.5px;color:#888;margin-top:14px">شكراً لتعاملكم معنا</div>';
+}
+function invoiceText(s){
+  const ls = saleLinesOf(s);
+  const total = saleTotal(s), paid = paidOf(s,total), rem = Math.max(0,total-paid);
+  let t = (state.shopName||"TUX")+"\nفاتورة بيع"+(s.invoiceNo?" #"+s.invoiceNo:"")+" — "+(s.date||"")+"\nالعميل: "+(s.customerName||"عميل مباشر")+"\n";
+  ls.forEach(l => { t += "• "+l.desc+" × "+l.qty+" = "+((Number(l.qty)||0)*(Number(l.unitPrice)||0))+" ج.م\n"; });
+  if (Number(s.discount)>0) t += "خصم: "+s.discount+" ج.م\n";
+  t += "الإجمالي: "+total+" ج.م\nالمدفوع: "+paid+" ج.م\n";
+  if (rem>0) t += "المتبقي: "+rem+" ج.م\n";
+  return t + "شكراً لتعاملكم معنا";
+}
+function renderInvoiceModal(m){
+  const s = state.sales.find(x => x.id === m.id);
+  if (!s) return "";
+  const body = '<div id="invoiceBox" style="background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px">'+invoiceInnerHtml(s)+'</div>' +
+    '<div id="m_invmsg" style="font-size:12px;color:var(--red);margin-top:8px;display:none"></div>' +
+    '<div style="display:flex;gap:10px;margin-top:12px"><button class="btn-primary" id="m_invprint">طباعة</button><button class="btn-secondary" id="m_invwa">إرسال واتساب</button></div>';
+  return modalShellHtml("فاتورة بيع"+(s.invoiceNo?" #"+s.invoiceNo:""), body) + '<input type="hidden" id="m_invid" value="'+s.id+'"/>';
 }
 
 /* ---- tailor modal ---- */
@@ -1958,6 +2302,8 @@ function bindShellEvents(){
   });
   const btnUsersEl = document.getElementById("btnUsers");
   if (btnUsersEl) btnUsersEl.addEventListener("click", () => openUsersModal());
+  const btnThemeEl = document.getElementById("btnTheme");
+  if (btnThemeEl) btnThemeEl.addEventListener("click", () => { state.themeDraft = Object.assign({}, state.theme); openModal({ type:"theme" }); });
   document.getElementById("btnLogout").addEventListener("click", () => { state.authed = false; state.userRole = ""; state.userPermissions = null; state.modal = null; boot(); });
 
   document.querySelectorAll("[data-view]").forEach(el => {
@@ -1997,9 +2343,14 @@ function refreshInventoryList(){
   const host = document.getElementById("invList");
   if (!host) return;
   host.innerHTML = inventoryListHtml();
+  const sumHost = document.getElementById("invSummary");
+  if (sumHost) sumHost.innerHTML = inventorySummaryHtml();
   bindInventoryListEvents();
 }
 function bindInventoryListEvents(){
+  document.querySelectorAll("[data-sum-type]").forEach(el => {
+    el.addEventListener("click", () => { state.invType = el.getAttribute("data-sum-type"); state.invQuery = ""; render(); });
+  });
   document.querySelectorAll("[data-edit-item]").forEach(btn => {
     btn.addEventListener("click", () => {
       const id = btn.getAttribute("data-edit-item");
@@ -2052,7 +2403,7 @@ function bindCustomersListEvents(){
 
 function bindRentalEvents(){
   const addBtn = document.getElementById("btnAddRental");
-  if (addBtn) addBtn.addEventListener("click", () => openModal({ type:"rental", data:{ id:uid(), customerName:"", itemId:"", itemDesc:"", rentDate:todayStr(), dueDate:"", price:"", deposit:"", status:"active", notes:"", stockAdjusted:false } }));
+  if (addBtn) addBtn.addEventListener("click", () => openModal({ type:"rental", data:newRentalData() }));
   const search = document.getElementById("rentalSearch");
   if (search) search.addEventListener("input", () => { state.rentalQuery = search.value; refreshRentalList(); });
   bindRentalListEvents();
@@ -2064,6 +2415,9 @@ function refreshRentalList(){
   bindRentalListEvents();
 }
 function bindRentalListEvents(){
+  document.querySelectorAll("[data-collect-rental]").forEach(btn => {
+    btn.addEventListener("click", (e) => { e.stopPropagation(); openModal({ type:"collect", kind:"rental", id: btn.getAttribute("data-collect-rental") }); });
+  });
   document.querySelectorAll("[data-toggle-rental]").forEach(el => {
     el.addEventListener("click", (e) => {
       if (e.target.closest("[data-stop]")) return;
@@ -2088,7 +2442,7 @@ function bindRentalListEvents(){
 
 function bindSalesEvents(){
   const addBtn = document.getElementById("btnAddSale");
-  if (addBtn) addBtn.addEventListener("click", () => openModal({ type:"sale", data:{ id:uid(), customerName:"", itemId:"", itemDesc:"", quantity:1, unitPrice:"", total:"", date:todayStr(), notes:"" } }));
+  if (addBtn) addBtn.addEventListener("click", () => openModal({ type:"sale", data:newSaleData() }));
   const search = document.getElementById("salesSearch");
   if (search) search.addEventListener("input", () => { state.salesQuery = search.value; refreshSalesList(); });
   bindSalesListEvents();
@@ -2100,6 +2454,12 @@ function refreshSalesList(){
   bindSalesListEvents();
 }
 function bindSalesListEvents(){
+  document.querySelectorAll("[data-inv-sale]").forEach(btn => {
+    btn.addEventListener("click", () => openModal({ type:"invoice", id: btn.getAttribute("data-inv-sale") }));
+  });
+  document.querySelectorAll("[data-collect-sale]").forEach(btn => {
+    btn.addEventListener("click", () => openModal({ type:"collect", kind:"sale", id: btn.getAttribute("data-collect-sale") }));
+  });
   document.querySelectorAll("[data-edit-sale]").forEach(btn => {
     btn.addEventListener("click", () => {
       const id = btn.getAttribute("data-edit-sale");
@@ -2331,13 +2691,64 @@ function bindReportsEvents(){
 function bindModalEvents(){
   const backdrop = document.getElementById("modalBackdrop");
   if (backdrop){
-    backdrop.addEventListener("click", (e) => { if (e.target === backdrop){ closeModal(); } });
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop){ if (state.modal && state.modal.type === "theme") applyTheme(state.theme); closeModal(); } });
     const closeBtn = document.getElementById("modalClose");
-    if (closeBtn) closeBtn.addEventListener("click", () => closeModal());
+    if (closeBtn) closeBtn.addEventListener("click", () => { if (state.modal && state.modal.type === "theme") applyTheme(state.theme); closeModal(); });
   }
   const confirmBackdrop = document.getElementById("confirmBackdrop");
   if (confirmBackdrop){
     confirmBackdrop.addEventListener("click", (e) => { if (e.target === confirmBackdrop){ closeModal(); } });
+  }
+
+  // theme modal
+  const themeSaveBtn = document.getElementById("themeSave");
+  if (themeSaveBtn){
+    const draft = () => state.themeDraft;
+    const refreshTiles = () => {
+      document.getElementById("themeTiles").innerHTML = themeTilesHtml();
+      bindTiles();
+    };
+    const bindTiles = () => {
+      document.querySelectorAll("[data-theme-preset]").forEach(el => el.addEventListener("click", () => {
+        const key = el.getAttribute("data-theme-preset");
+        const d = draft(); d.preset = key;
+        const p = THEME_PRESETS.find(x => x.key === key);
+        d.ov = key === "custom" ? 0.8 : (p ? p.ov : 0.9);
+        document.getElementById("themeOv").value = Math.round(d.ov*100);
+        document.getElementById("themeOvVal").textContent = Math.round(d.ov*100)+"%";
+        applyTheme(d); refreshTiles();
+      }));
+    };
+    bindTiles();
+    document.getElementById("themeOv").addEventListener("input", (e) => {
+      const d = draft(); d.ov = Number(e.target.value)/100;
+      document.getElementById("themeOvVal").textContent = e.target.value+"%";
+      applyTheme(d);
+    });
+    document.getElementById("themeFile").addEventListener("change", (e) => {
+      const f = e.target.files && e.target.files[0]; if (!f) return;
+      const msg = document.getElementById("themeFileMsg"); msg.textContent = "جاري تجهيز الصورة...";
+      resizeImageFile(f, 1100, (dataUrl) => {
+        if (!dataUrl){ msg.textContent = "مقدرتش أقرأ الصورة دي، جرب صورة تانية"; return; }
+        const d = draft(); d.image = dataUrl; d.preset = "custom"; d.ov = 0.8;
+        document.getElementById("themeOv").value = 80; document.getElementById("themeOvVal").textContent = "80%";
+        msg.textContent = "تمام، الصورة جاهزة (" + Math.round(dataUrl.length/1024) + " ك.ب)";
+        applyTheme(d); refreshTiles();
+      });
+    });
+    document.getElementById("themeCancel").addEventListener("click", () => { applyTheme(state.theme); state.themeDraft = null; closeModal(); });
+    themeSaveBtn.addEventListener("click", async () => {
+      const d = draft(); const errEl = document.getElementById("themeErr");
+      themeSaveBtn.disabled = true; themeSaveBtn.textContent = "جاري الحفظ...";
+      try {
+        await fsSetDoc("config", "theme", { preset: d.preset, ov: Number(d.ov), image: d.image || "" });
+        state.theme = { preset:d.preset, ov:Number(d.ov), image:d.image||"" };
+        state.themeDraft = null; applyTheme(state.theme); closeModal();
+      } catch(err){
+        themeSaveBtn.disabled = false; themeSaveBtn.textContent = "حفظ";
+        errEl.textContent = "مقدرتش أحفظ، تأكد من الإنترنت (ممكن الصورة كبيرة)"; errEl.style.display = "block";
+      }
+    });
   }
 
   // quick-select chips (size/color presets in item modal)
@@ -2505,6 +2916,7 @@ function bindModalEvents(){
       const name = document.getElementById("bm_name").value.trim();
       const rentPrice = document.getElementById("bm_rentprice").value;
       const salePrice = document.getElementById("bm_saleprice").value;
+      const costPrice = document.getElementById("bm_costprice").value;
       if (!type){ errEl.textContent = "اكتب نوع الصنف"; errEl.style.display = "block"; return; }
       if (bulkAdd.selectedColors.length === 0){ errEl.textContent = "اختار لون واحد على الأقل"; errEl.style.display = "block"; return; }
       const hasAnySize = bulkAdd.selectedColors.some(function(c){ return Object.keys(bulkAdd.colorQty[c] || {}).length > 0; });
@@ -2518,7 +2930,7 @@ function bindModalEvents(){
           Object.keys(qtyMap).forEach(function(size){
             const qty = Number(qtyMap[size]) || 1;
             t += 1;
-            arr.unshift({ id:uid(), type, name, size, color, quantity:qty, availableQty:qty, rentPrice, salePrice, status:"available", _ts:t });
+            arr.unshift({ id:uid(), type, name, size, color, quantity:qty, availableQty:qty, rentPrice, salePrice, costPrice, status:"available", _ts:t });
           });
         });
         await fsSaveList("inventory", arr);
@@ -2542,14 +2954,123 @@ function bindModalEvents(){
       if (priceEl && it.rentPrice) priceEl.value = it.rentPrice;
     }
   });
-  const sItemSel = document.getElementById("m_sitemsel");
-  if (sItemSel) sItemSel.addEventListener("change", () => {
-    const it = state.inventory.find(x => x.id === sItemSel.value);
-    if (it){
-      const descEl = document.getElementById("m_sitem");
-      const priceEl = document.getElementById("m_sprice");
-      if (descEl && !descEl.value.trim()) descEl.value = (it.type||"") + (it.name?" - "+it.name:"") + (it.size?" مقاس "+it.size:"");
-      if (priceEl && it.salePrice) priceEl.value = it.salePrice;
+  // rental: live remaining calc
+  const rPriceEl = document.getElementById("m_rprice"), rPaidEl = document.getElementById("m_rpaid");
+  if (rPriceEl && rPaidEl){
+    const calcR = () => {
+      const price = Number(rPriceEl.value)||0, paid = Number(rPaidEl.value)||0;
+      const rem = Math.max(0, price - paid);
+      const remEl = document.getElementById("m_rrem");
+      remEl.textContent = rem + " ج.م"; remEl.style.color = rem > 0 ? "var(--red)" : "var(--green)";
+    };
+    rPriceEl.addEventListener("input", calcR); rPaidEl.addEventListener("input", calcR);
+    document.getElementById("m_rpayfull").addEventListener("click", () => { rPaidEl.value = rPriceEl.value || 0; calcR(); });
+    calcR();
+  }
+
+  // sale cart (multi-line invoice)
+  const sLines = document.getElementById("m_slines");
+  if (sLines){
+    const calcSale = () => {
+      let sub = 0;
+      sLines.querySelectorAll(".sline").forEach(row => {
+        const q = Number(row.querySelector(".s-qty").value)||0;
+        const p = Number(row.querySelector(".s-price").value)||0;
+        const lt = q*p; sub += lt;
+        row.querySelector(".s-lt").textContent = lt;
+        const itemId = row.querySelector(".s-item").value;
+        const d = row.querySelector(".s-desc").value.trim();
+        row.querySelector(".s-warn").style.display = (!itemId && d) ? "block" : "none";
+      });
+      const disc = Math.min(sub, Math.max(0, Number(document.getElementById("m_sdisc").value)||0));
+      const total = sub - disc;
+      const paid = Number(document.getElementById("m_spaid").value)||0;
+      const rem = Math.max(0, total - paid);
+      document.getElementById("m_ssub").textContent = sub + " ج.م";
+      document.getElementById("m_stotal").textContent = total + " ج.م";
+      const remEl = document.getElementById("m_srem");
+      remEl.textContent = rem + " ج.م"; remEl.style.color = rem > 0 ? "var(--red)" : "var(--green)";
+      return { sub, disc, total, paid };
+    };
+    sLines.addEventListener("change", (e) => {
+      if (e.target.classList.contains("s-item")){
+        const row = e.target.closest(".sline");
+        const it = state.inventory.find(x => x.id === e.target.value);
+        if (it){
+          row.querySelector(".s-desc").value = itemLabel(it);
+          if (it.salePrice) row.querySelector(".s-price").value = it.salePrice;
+        }
+      }
+      calcSale();
+    });
+    sLines.addEventListener("input", calcSale);
+    sLines.addEventListener("click", (e) => {
+      const b = e.target.closest(".s-del");
+      if (!b) return;
+      const rows = sLines.querySelectorAll(".sline");
+      if (rows.length > 1) b.closest(".sline").remove();
+      else { const r0 = rows[0]; r0.querySelector(".s-item").value = ""; r0.querySelector(".s-desc").value = ""; r0.querySelector(".s-qty").value = 1; r0.querySelector(".s-price").value = ""; }
+      calcSale();
+    });
+    document.getElementById("m_saddline").addEventListener("click", () => {
+      sLines.insertAdjacentHTML("beforeend", saleLineHtml({ itemId:"", desc:"", qty:1, unitPrice:"" }));
+      calcSale();
+      const rows = sLines.querySelectorAll(".sline"); rows[rows.length-1].scrollIntoView({ behavior:"smooth", block:"center" });
+    });
+    document.getElementById("m_sdisc").addEventListener("input", calcSale);
+    document.getElementById("m_spaid").addEventListener("input", calcSale);
+    document.getElementById("m_spayfull").addEventListener("click", () => { document.getElementById("m_spaid").value = calcSale().total; calcSale(); });
+    calcSale();
+  }
+
+  // invoice view
+  const invPrint = document.getElementById("m_invprint");
+  if (invPrint){
+    const invSale = () => state.sales.find(x => x.id === document.getElementById("m_invid").value);
+    const msg = (t) => { const el = document.getElementById("m_invmsg"); el.textContent = t; el.style.display = "block"; };
+    invPrint.addEventListener("click", () => {
+      const s = invSale(); if (!s) return;
+      const w = window.open("", "_blank");
+      if (!w){ msg("المتصفح منع نافذة الطباعة — اسمح بالنوافذ المنبثقة وجرب تاني"); return; }
+      w.document.write('<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>فاتورة</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font-family:Tahoma,Arial,sans-serif;max-width:420px;margin:0 auto;padding:16px;color:#20242B}table{width:100%}</style></head><body>' + invoiceInnerHtml(s) + '</body></html>');
+      w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch(e){} }, 400);
+    });
+    document.getElementById("m_invwa").addEventListener("click", () => {
+      const s = invSale(); if (!s) return;
+      const w = window.open("https://wa.me/?text=" + encodeURIComponent(invoiceText(s)), "_blank");
+      if (!w) msg("المتصفح منع فتح واتساب — اسمح بالنوافذ المنبثقة وجرب تاني");
+    });
+  }
+
+  // collect payment
+  const colSave = document.getElementById("m_colsave");
+  if (colSave) colSave.addEventListener("click", async () => {
+    const kind = document.getElementById("m_colkind").value, id = document.getElementById("m_colid").value;
+    const amt = Number(document.getElementById("m_colamt").value)||0;
+    const date = document.getElementById("m_coldate").value || todayStr();
+    const errEl = document.getElementById("m_colerr");
+    const listName = kind === "rental" ? "rentals" : "sales";
+    colSave.disabled = true; colSave.textContent = "جاري الحفظ...";
+    try {
+      const arr = await fsGetList(listName);
+      const idx = arr.findIndex(x => x.id === id);
+      if (idx < 0) throw new Error("not found");
+      const rec = arr[idx];
+      const total = kind === "rental" ? rentalTotal(rec) : saleTotal(rec);
+      const rem = Math.max(0, total - paidOf(rec, total));
+      if (amt <= 0 || amt > rem){
+        colSave.disabled = false; colSave.textContent = "تسجيل الدفعة";
+        errEl.textContent = amt <= 0 ? "اكتب مبلغ صحيح" : "المبلغ أكبر من المتبقي ("+rem+" ج.م)"; errEl.style.display = "block"; return;
+      }
+      const pays = paymentsOf(rec, total, kind === "rental" ? "rentDate" : "date").slice();
+      pays.push({ date, amount:amt, by:state.username, note:"تحصيل" });
+      rec.payments = pays; rec.paid = paidOf(rec, total) + amt; rec._ts = rec._ts || Date.now();
+      arr[idx] = rec;
+      await fsSaveList(listName, arr);
+      closeModal(); pollOnce();
+    } catch(err){
+      colSave.disabled = false; colSave.textContent = "تسجيل الدفعة";
+      errEl.textContent = "حصل خطأ في الحفظ، تأكد من الإنترنت"; errEl.style.display = "block";
     }
   });
 
@@ -2564,6 +3085,7 @@ function bindModalEvents(){
     const quantity = document.getElementById("m_qty").value;
     const rentPrice = document.getElementById("m_rentprice").value;
     const salePrice = document.getElementById("m_saleprice").value;
+    const costPrice = document.getElementById("m_costprice").value;
     const status = document.getElementById("m_status").value;
     const errEl = document.getElementById("m_err");
     if (!type){ errEl.textContent = "اكتب نوع الصنف"; errEl.style.display = "block"; return; }
@@ -2582,7 +3104,7 @@ function bindModalEvents(){
       } else {
         availableQty = Number(quantity);
       }
-      const item = { id, type, name, size, color, quantity:Number(quantity), availableQty, rentPrice, salePrice, status, _ts: Date.now() };
+      const item = { id, type, name, size, color, quantity:Number(quantity), availableQty, rentPrice, salePrice, costPrice, status, _ts: Date.now() };
       if (idx >= 0) arr[idx] = item; else arr.unshift(item);
       await fsSaveList("inventory", arr);
       closeModal();
@@ -2629,12 +3151,14 @@ function bindModalEvents(){
     const dueDate = document.getElementById("m_rduedate").value;
     const price = document.getElementById("m_rprice").value;
     const deposit = document.getElementById("m_rdeposit").value;
+    const paid = Number(document.getElementById("m_rpaid").value)||0;
     const status = document.getElementById("m_rstatus").value;
     const notes = document.getElementById("m_rnotes").value.trim();
     const prevAdjusted = document.getElementById("m_r_stockadjusted").value === "true";
     const errEl = document.getElementById("m_rerr");
     if (!customerName){ errEl.textContent = "اكتب اسم العميل"; errEl.style.display = "block"; return; }
     if (!itemDesc){ errEl.textContent = "اكتب وصف الصنف المؤجر"; errEl.style.display = "block"; return; }
+    if (paid < 0 || paid > (Number(price)||0)){ errEl.textContent = "العربون/المدفوع لازم يكون أقل من أو يساوي سعر الإيجار"; errEl.style.display = "block"; return; }
     mRSave.disabled = true; mRSave.textContent = "جاري الحفظ...";
     let stockAdjusted = prevAdjusted;
     try {
@@ -2664,9 +3188,18 @@ function bindModalEvents(){
       }
       const idxExisting = state.rentals.findIndex(x => x.id === id);
       const createdBy = (idxExisting >= 0 && state.rentals[idxExisting].createdBy) ? state.rentals[idxExisting].createdBy : state.username;
-      const r = { id, customerName, itemId, itemDesc, rentDate, dueDate, price, deposit, status, notes, stockAdjusted, createdBy, _ts: Date.now() };
       const arr = await fsGetList("rentals");
       const idx = arr.findIndex(x => x.id === id);
+      const oldR = idx >= 0 ? arr[idx] : null;
+      let payments;
+      if (oldR){
+        const oldPaid = paidOf(oldR, rentalTotal(oldR));
+        const base = paymentsOf(oldR, rentalTotal(oldR), "rentDate");
+        payments = (paid === oldPaid) ? base : [{ date: todayStr(), amount: paid, by: state.username, note: "تعديل" }];
+      } else {
+        payments = paid > 0 ? [{ date: rentDate || todayStr(), amount: paid, by: state.username, note: "عربون" }] : [];
+      }
+      const r = { id, customerName, itemId, itemDesc, rentDate, dueDate, price, deposit, paid, payments, status, notes, stockAdjusted, createdBy, _ts: Date.now() };
       if (idx >= 0) arr[idx] = r; else arr.unshift(r);
       await fsSaveList("rentals", arr);
       closeModal();
@@ -2677,49 +3210,87 @@ function bindModalEvents(){
     }
   });
 
-  // sale save
+  // sale save (multi-line invoice, stock deduction, deposit)
   const mSSave = document.getElementById("m_ssave");
   if (mSSave) mSSave.addEventListener("click", async () => {
     const id = document.getElementById("m_sid").value;
     const customerName = document.getElementById("m_scust").value.trim();
-    const itemId = document.getElementById("m_sitemsel").value;
-    const itemDesc = document.getElementById("m_sitem").value.trim();
-    const quantity = document.getElementById("m_sqty").value;
-    const unitPrice = document.getElementById("m_sprice").value;
-    const date = document.getElementById("m_sdate").value;
+    const date = document.getElementById("m_sdate").value || todayStr();
     const notes = document.getElementById("m_snotes").value.trim();
     const errEl = document.getElementById("m_serr");
-    if (!itemDesc){ errEl.textContent = "اكتب وصف الصنف المباع"; errEl.style.display = "block"; return; }
-    if (!quantity || Number(quantity) <= 0){ errEl.textContent = "حدد الكمية"; errEl.style.display = "block"; return; }
+    const fail = (t) => { errEl.textContent = t; errEl.style.display = "block"; };
+    const lines = [];
+    document.querySelectorAll("#m_slines .sline").forEach(row => {
+      const itemId = row.querySelector(".s-item").value;
+      const desc = row.querySelector(".s-desc").value.trim();
+      const qty = Number(row.querySelector(".s-qty").value)||0;
+      const unitPrice = row.querySelector(".s-price").value;
+      if (!desc && !itemId) return;
+      lines.push({ itemId, desc, qty, unitPrice });
+    });
+    if (!lines.length) return fail("ضيف منتج واحد على الأقل في الفاتورة");
+    if (lines.some(l => !l.desc)) return fail("اكتب وصف كل صنف");
+    if (lines.some(l => l.qty <= 0)) return fail("حدد كمية صحيحة لكل صنف");
+    const subtotal = lines.reduce((sum,l) => sum + l.qty*(Number(l.unitPrice)||0), 0);
+    const discount = Math.min(subtotal, Math.max(0, Number(document.getElementById("m_sdisc").value)||0));
+    const total = subtotal - discount;
+    const paid = Number(document.getElementById("m_spaid").value)||0;
+    if (paid < 0 || paid > total) return fail("المدفوع لازم يكون أقل من أو يساوي إجمالي الفاتورة");
+    errEl.style.display = "none";
     mSSave.disabled = true; mSSave.textContent = "جاري الحفظ...";
-    const total = (Number(quantity)||0) * (Number(unitPrice)||0);
-    const existingSale = state.sales.find(x => x.id === id);
-    const isNew = !existingSale;
-    const createdBy = existingSale && existingSale.createdBy ? existingSale.createdBy : state.username;
-    const s = { id, customerName, itemId, itemDesc, quantity:Number(quantity), unitPrice, total, date, notes, createdBy, _ts: Date.now() };
     try {
-      const arr = await fsGetList("sales");
-      const idx = arr.findIndex(x => x.id === id);
-      if (idx >= 0) arr[idx] = s; else arr.unshift(s);
-      await fsSaveList("sales", arr);
-      if (itemId && isNew){
-        try {
-          const inv = await fsGetList("inventory");
-          const invIdx = inv.findIndex(x => x.id === itemId);
-          if (invIdx >= 0){
-            const sold = Number(quantity);
-            const avail = availableQtyOf(inv[invIdx]);
-            inv[invIdx].quantity = Math.max(0, Number(inv[invIdx].quantity||0) - sold);
-            inv[invIdx].availableQty = Math.max(0, avail - sold);
-            await fsSaveList("inventory", inv);
-          }
-        } catch(e2){}
+      const salesArr = await fsGetList("sales");
+      const inv = await fsGetList("inventory");
+      const idx = salesArr.findIndex(x => x.id === id);
+      const old = idx >= 0 ? salesArr[idx] : null;
+      // 1) give back the old quantities (when editing)
+      if (old) saleLinesOf(old).forEach(l => {
+        if (!l.itemId) return;
+        const it = inv.find(x => x.id === l.itemId); if (!it) return;
+        const q = Number(l.qty)||0, av = availableQtyOf(it);
+        it.quantity = Number(it.quantity||0) + q; it.availableQty = av + q;
+      });
+      // 2) check stock for the new quantities
+      const need = {};
+      lines.forEach(l => { if (l.itemId) need[l.itemId] = (need[l.itemId]||0) + l.qty; });
+      for (const k in need){
+        const it = inv.find(x => x.id === k); if (!it) continue;
+        if (need[k] > availableQtyOf(it)) throw new Error("STOCK:الكمية المتاحة من ("+itemLabel(it)+") هي "+availableQtyOf(it)+" بس، والمطلوب "+need[k]);
       }
+      // 3) take the new quantities out
+      for (const k in need){
+        const it = inv.find(x => x.id === k); if (!it) continue;
+        const av = availableQtyOf(it);
+        it.quantity = Math.max(0, Number(it.quantity||0) - need[k]); it.availableQty = Math.max(0, av - need[k]);
+      }
+      const invoiceNo = (old && old.invoiceNo) ? old.invoiceNo : (salesArr.reduce((m,x) => Math.max(m, Number(x.invoiceNo)||0), 0) + 1);
+      let payments;
+      if (old){
+        const oldPaid = paidOf(old, saleTotal(old));
+        const base = paymentsOf(old, saleTotal(old), "date");
+        payments = (paid === oldPaid) ? base : [{ date: todayStr(), amount: paid, by: state.username, note: "تعديل الفاتورة" }];
+      } else {
+        payments = paid > 0 ? [{ date, amount: paid, by: state.username, note: "عند البيع" }] : [];
+      }
+      const createdBy = (old && old.createdBy) ? old.createdBy : state.username;
+      const s = {
+        id, invoiceNo, customerName, lines,
+        itemDesc: lines.map(l => l.desc + (l.qty>1 ? " ×"+l.qty : "")).join(" + "),
+        quantity: lines.reduce((sum,l) => sum + l.qty, 0),
+        itemId: lines.length === 1 ? lines[0].itemId : "", unitPrice: lines.length === 1 ? lines[0].unitPrice : "",
+        subtotal, discount, total, paid, payments, date, notes, createdBy, _ts: Date.now()
+      };
+      if (idx >= 0) salesArr[idx] = s; else salesArr.unshift(s);
+      await fsSaveList("sales", salesArr);
+      let invMsg = "";
+      try { await fsSaveList("inventory", inv); } catch(e2){ invMsg = "الفاتورة اتحفظت لكن حصل خطأ في تحديث المخزون — راجع الكميات"; }
       closeModal();
       pollOnce();
+      if (invMsg) setTimeout(() => alert(invMsg), 200);
     } catch(err){
-      mSSave.disabled = false; mSSave.textContent = "حفظ";
-      errEl.textContent = "حصل خطأ في الحفظ، تأكد من الإنترنت"; errEl.style.display = "block";
+      mSSave.disabled = false; mSSave.textContent = "حفظ الفاتورة";
+      const m = (err && err.message) || "";
+      fail(m.indexOf("STOCK:") === 0 ? m.slice(6) : "حصل خطأ في الحفظ، تأكد من الإنترنت");
     }
   });
 
@@ -2876,14 +3447,35 @@ function bindModalEvents(){
     } else if (state.modal.type === "confirmDeleteRental"){
       confirmYes.addEventListener("click", async () => {
         const arr = await fsGetList("rentals");
+        const oldR = arr.find(x => x.id === state.modal.id);
         await fsSaveList("rentals", arr.filter(x => x.id !== state.modal.id));
+        if (oldR && oldR.itemId && oldR.stockAdjusted){
+          try {
+            const inv = await fsGetList("inventory");
+            const it = inv.find(x => x.id === oldR.itemId);
+            if (it){ it.availableQty = Math.min(Number(it.quantity||0), availableQtyOf(it) + 1); it.status = "available"; await fsSaveList("inventory", inv); }
+          } catch(e3){}
+        }
         closeModal();
         pollOnce();
       });
     } else if (state.modal.type === "confirmDeleteSale"){
       confirmYes.addEventListener("click", async () => {
         const arr = await fsGetList("sales");
+        const oldS = arr.find(x => x.id === state.modal.id);
         await fsSaveList("sales", arr.filter(x => x.id !== state.modal.id));
+        if (oldS){
+          try {
+            const inv = await fsGetList("inventory"); let changed = false;
+            saleLinesOf(oldS).forEach(l => {
+              if (!l.itemId) return;
+              const it = inv.find(x => x.id === l.itemId); if (!it) return;
+              const q = Number(l.qty)||0, av = availableQtyOf(it);
+              it.quantity = Number(it.quantity||0) + q; it.availableQty = av + q; changed = true;
+            });
+            if (changed) await fsSaveList("inventory", inv);
+          } catch(e3){}
+        }
         closeModal();
         pollOnce();
       });
