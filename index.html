@@ -57,6 +57,12 @@
   .theme-tile.sel{ border-color:var(--gold); box-shadow:0 0 0 2px rgba(201,162,39,.35); }
   .theme-tile span{ position:absolute; bottom:0; left:0; right:0; background:rgba(11,11,12,.72); color:#fff; font-size:11px; text-align:center; padding:3px 2px; }
   .sline select,.sline input{ font-size:14px; }
+  .ta-list{ border:1px solid var(--line); border-radius:10px; background:#fff; max-height:220px; overflow-y:auto; margin-top:6px; }
+  .ta-opt{ display:flex; justify-content:space-between; align-items:center; gap:8px; width:100%; padding:10px 12px; border:none; border-bottom:1px solid var(--line); background:#fff; text-align:right; font-size:13.5px; color:var(--ink); }
+  .ta-opt:active{ background:var(--cream); }
+  .ta-opt[data-out]{ opacity:.45; }
+  .ta-opt b{ font-size:12px; color:var(--green); flex-shrink:0; font-weight:600; }
+  .ta-empty{ padding:10px 12px; font-size:12.5px; color:var(--ink-soft); }
 
   .sidebar{ position:sticky; top:0; height:100vh; width:240px; background:var(--navy);
     z-index:50; display:flex; flex-direction:column; flex-shrink:0; }
@@ -342,6 +348,55 @@ function availableQtyOf(item){
   return isNaN(v) ? Number(item.quantity||0) : v;
 }
 
+/* ---- typeahead item picker (type first letters or pick from the list) ---- */
+function taHtml(cls, itemId){
+  const it = itemId ? state.inventory.find(x => x.id === itemId) : null;
+  return '<div class="ta" style="flex:1;min-width:0"><input class="input ta-in" autocomplete="off" placeholder="اكتب أول حروف الصنف أو دوس واختار من المخزون" value="'+esc(it ? itemLabel(it) : "")+'"/>' +
+    '<input type="hidden" class="'+cls+'" value="'+esc(itemId||"")+'"/><div class="ta-list" style="display:none"></div></div>';
+}
+function taListHtml(query, selectedId){
+  const tokens = (query||"").toLowerCase().split(/\s+/).filter(Boolean);
+  const sorted = state.inventory.slice().sort((a,b) => itemLabel(a) < itemLabel(b) ? -1 : 1);
+  let html = "", n = 0;
+  sorted.forEach(it => {
+    const label = itemLabel(it);
+    if (tokens.length){ const hay = label.toLowerCase(); if (!tokens.every(t => hay.indexOf(t) !== -1)) return; }
+    if (n >= 60) return; n++;
+    const av = availableQtyOf(it);
+    html += '<button type="button" class="ta-opt" data-id="'+esc(it.id)+'"'+(av<=0 && it.id!==selectedId ? ' data-out="1"' : '')+'><span>'+esc(label)+'</span><b style="'+(av<=0?'color:var(--red)':'')+'">'+(av<=0?'نفد':'متاح '+av)+'</b></button>';
+  });
+  return html || '<div class="ta-empty">مفيش صنف بالاسم ده في المخزون — لو صنف خارجي اكتب وصفه في الخانة اللي تحت</div>';
+}
+function showTa(inp, all){
+  const ta = inp.closest(".ta"), h = ta.querySelector('input[type="hidden"]'), list = ta.querySelector(".ta-list");
+  list.innerHTML = taListHtml(all ? "" : inp.value, h.value);
+  list.style.display = "block";
+}
+function bindTypeahead(container){
+  container.addEventListener("focusin", (e) => {
+    if (!e.target.classList.contains("ta-in")) return;
+    const h = e.target.closest(".ta").querySelector('input[type="hidden"]');
+    showTa(e.target, !!h.value);
+  });
+  container.addEventListener("input", (e) => {
+    if (!e.target.classList.contains("ta-in")) return;
+    const h = e.target.closest(".ta").querySelector('input[type="hidden"]');
+    if (h.value){ h.value = ""; h.dispatchEvent(new Event("change", { bubbles:true })); }
+    showTa(e.target, false);
+  });
+  container.addEventListener("click", (e) => {
+    const o = e.target.closest(".ta-opt"); if (!o || o.getAttribute("data-out")) return;
+    const ta = o.closest(".ta"), h = ta.querySelector('input[type="hidden"]'), inp = ta.querySelector(".ta-in");
+    h.value = o.getAttribute("data-id");
+    inp.value = o.querySelector("span").textContent;
+    ta.querySelector(".ta-list").style.display = "none";
+    h.dispatchEvent(new Event("change", { bubbles:true }));
+  });
+  if (!window.__taOutside){
+    window.__taOutside = true;
+    document.addEventListener("click", (e) => { if (!e.target.closest(".ta")) document.querySelectorAll(".ta-list").forEach(l => l.style.display = "none"); });
+  }
+}
 function itemLabel(it){
   return (it.type||"") + (it.name?" - "+it.name:"") + (it.size?" مقاس "+it.size:"") + (it.color?" - "+it.color:"");
 }
@@ -367,6 +422,41 @@ function saleLinesOf(s){
 function saleSummaryText(s){
   const ls = saleLinesOf(s);
   return ls.length ? ls.map(l => l.desc + (Number(l.qty)>1 ? " ×"+l.qty : "")).join(" + ") : (s.itemDesc||"—");
+}
+function rentalItemsOf(r){
+  if (Array.isArray(r.items) && r.items.length) return r.items;
+  if (r.itemId || r.itemDesc) return [{ itemId:r.itemId||"", desc:r.itemDesc||"" }];
+  return [];
+}
+function phoneOfName(name){
+  const n = (name||"").trim().toLowerCase(); if (!n) return "";
+  const c = state.customers.find(x => (x.name||"").trim().toLowerCase() === n);
+  return c ? (c.phone||"") : "";
+}
+function waNumber(phone){
+  let d = String(phone||"").replace(/\D/g,""); if (!d) return "";
+  if (d.indexOf("00") === 0) d = d.slice(2); else if (d.charAt(0) === "0") d = "20" + d.slice(1);
+  return d;
+}
+function waLink(phone, text){ return "https://wa.me/" + waNumber(phone) + "?text=" + encodeURIComponent(text); }
+function customerSummary(name){
+  const n = (name||"").trim().toLowerCase(); let ops = 0, owed = 0;
+  if (!n) return { ops:0, owed:0 };
+  state.rentals.forEach(r => { if ((r.customerName||"").trim().toLowerCase() === n){ ops++; owed += remainingOf(r, rentalTotal(r)); } });
+  state.sales.forEach(s => { if ((s.customerName||"").trim().toLowerCase() === n){ ops++; owed += remainingOf(s, saleTotal(s)); } });
+  return { ops, owed };
+}
+function customerDatalistHtml(){
+  return '<datalist id="custNames">' + state.customers.map(c => '<option value="'+esc(c.name)+'">'+esc(c.phone||"")+'</option>').join("") + '</datalist>';
+}
+async function ensureCustomer(name){
+  name = (name||"").trim(); if (!name) return;
+  try {
+    const arr = await fsGetList("customers");
+    if (arr.some(c => (c.name||"").trim().toLowerCase() === name.toLowerCase())) return;
+    arr.unshift({ id:uid(), name, phone:"", measurements:"", notes:"", _ts:Date.now() });
+    await fsSaveList("customers", arr);
+  } catch(e){}
 }
 function newSaleData(){ return { id:uid(), customerName:"", lines:[], discount:"", paid:"", date:todayStr(), notes:"" }; }
 function newRentalData(){ return { id:uid(), customerName:"", itemId:"", itemDesc:"", rentDate:todayStr(), dueDate:"", price:"", deposit:"", paid:"", status:"active", notes:"", stockAdjusted:false }; }
@@ -432,9 +522,65 @@ function inventorySummaryHtml(){
     '</div></div>';
 }
 
+/* ---- backup / export ---- */
+function downloadFile(name, text, mime){
+  const blob = new Blob(["\ufeff" + text], { type: mime + ";charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 800);
+}
+function csvCell(v){ v = (v == null ? "" : String(v)); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+function toCsv(headers, rows){ return [headers].concat(rows).map(r => r.map(csvCell).join(",")).join("\r\n"); }
+const BACKUP_LISTS = ["inventory","customers","rentals","sales","tailor","suppliers","accounts","expenses","packages","closedMonths"];
+async function runBackup(kind){
+  const day = todayStr();
+  if (kind === "full"){
+    const out = { app:"TUX", exportedAt:new Date().toISOString() };
+    for (const n of BACKUP_LISTS) out[n] = await fsGetList(n);
+    downloadFile("TUX-backup-"+day+".json", JSON.stringify(out, null, 1), "application/json");
+    try { localStorage.setItem("tux_last_backup", day); } catch(e){}
+    return;
+  }
+  if (kind === "inventory"){
+    const a = await fsGetList("inventory");
+    downloadFile("TUX-inventory-"+day+".csv", toCsv(["النوع","الاسم","المقاس","اللون","الكمية","المتاح","سعر الإيجار","سعر البيع","التكلفة"],
+      a.map(i => [i.type,i.name,i.size,i.color,i.quantity,availableQtyOf(i),i.rentPrice,i.salePrice,i.costPrice])), "text/csv");
+  } else if (kind === "sales"){
+    const a = await fsGetList("sales");
+    downloadFile("TUX-sales-"+day+".csv", toCsv(["رقم الفاتورة","التاريخ","العميل","الأصناف","الإجمالي","الخصم","المدفوع","المتبقي","بواسطة"],
+      a.map(s => [s.invoiceNo,s.date,s.customerName,saleSummaryText(s),saleTotal(s),s.discount||0,paidOf(s,saleTotal(s)),remainingOf(s,saleTotal(s)),s.createdBy])), "text/csv");
+  } else if (kind === "rentals"){
+    const a = await fsGetList("rentals");
+    downloadFile("TUX-rentals-"+day+".csv", toCsv(["تاريخ الإيجار","العميل","الأصناف","الإرجاع المتوقع","السعر","المدفوع","المتبقي","الحالة","بواسطة"],
+      a.map(r => [r.rentDate,r.customerName,r.itemDesc,r.dueDate,rentalTotal(r),paidOf(r,rentalTotal(r)),remainingOf(r,rentalTotal(r)),rentalStatusOf(effectiveRentalStatus(r)).label,r.createdBy])), "text/csv");
+  } else if (kind === "expenses"){
+    const a = await fsGetList("expenses");
+    downloadFile("TUX-expenses-"+day+".csv", toCsv(["التاريخ","البند","المبلغ","ملاحظات"], a.map(x => [x.date,x.category,x.amount,x.notes])), "text/csv");
+  } else if (kind === "customers"){
+    const a = await fsGetList("customers");
+    downloadFile("TUX-customers-"+day+".csv", toCsv(["الاسم","التليفون","المقاسات","ملاحظات"], a.map(c => [c.name,c.phone,c.measurements,c.notes])), "text/csv");
+  }
+}
+function renderBackupModal(){
+  let last = ""; try { last = localStorage.getItem("tux_last_backup") || ""; } catch(e){}
+  const btn = (k, t) => '<button class="btn-secondary" data-backup="'+k+'" style="text-align:right">'+t+'</button>';
+  const body = '<div style="display:flex;flex-direction:column;gap:10px">' +
+    '<div style="font-size:12.5px;color:var(--ink-soft)">الملف بيتنزّل على جهازك. احتفظ بنسخة كاملة كل أسبوع في مكان آمن (جوجل درايف مثلاً).'+(last?'<br>آخر نسخة كاملة اتعملت من الجهاز ده: <b>'+esc(last)+'</b>':'')+'</div>' +
+    '<button class="btn-primary" data-backup="full">نسخة احتياطية كاملة (JSON)</button>' +
+    '<div style="font-size:12px;color:var(--ink-soft);margin-top:4px">ملفات Excel (CSV) للتقارير:</div>' +
+    btn("sales","المبيعات") + btn("rentals","الإيجارات") + btn("inventory","المخزون") + btn("expenses","المصروفات") + btn("customers","العملاء") +
+    '<div id="backupMsg" style="font-size:12px;color:var(--green);display:none;text-align:center"></div></div>';
+  return modalShellHtml("نسخة احتياطية وتصدير", body);
+}
+
 /* ---- theme / backgrounds ---- */
 function svgUri(svg){ return "url('data:image/svg+xml;utf8," + encodeURIComponent(svg) + "')"; }
 const THEME_PRESETS = [
+  { key:"suits", label:"بدل وكرافتات", size:"200px 200px", ov:0.12,
+    css: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><defs><g id="j" fill="none" stroke="#0B0B0C" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M20 4 30 18 40 4 52 10 62 34 52 38 50 70 10 70 8 38-2 34 8 10Z"/><path d="M20 4 27 30 30 34 33 30 40 4"/><path d="M30 34V70"/><circle cx="34" cy="50" r="1.4"/><circle cx="34" cy="58" r="1.4"/><path d="M13 54H22"/></g><g id="t" fill="#C9A227" fill-opacity=".5" stroke="#C9A227" stroke-width="1.2" stroke-linejoin="round"><path d="M25 0H35L33 8H27Z"/><path d="M27 8H33L38 40 30 50 22 40Z"/></g><g id="b" fill="#C9A227" fill-opacity=".5" stroke="#C9A227" stroke-width="1.2" stroke-linejoin="round"><path d="M0 -8 12 0 0 8Z"/><path d="M26 -8 14 0 26 8Z"/><rect x="10" y="-3.5" width="6" height="7" rx="1.5"/></g></defs><rect width="200" height="200" fill="#F6F2E7"/><g opacity=".26"><use href="#j" x="14" y="14"/></g><g opacity=".9"><use href="#b" x="120" y="34"/></g><g opacity=".26"><use href="#j" x="112" y="108" transform="rotate(-8 140 140)"/></g><g opacity=".9"><use href="#t" x="30" y="110" transform="rotate(-14 45 130)"/></g></svg>') },
+  { key:"bowties", label:"ببيونات", size:"90px 90px", ov:0.12,
+    css: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="90" height="90"><defs><g id="b" fill="#C9A227" fill-opacity=".5" stroke="#C9A227" stroke-width="1.2" stroke-linejoin="round"><path d="M0 -8 12 0 0 8Z"/><path d="M26 -8 14 0 26 8Z"/><rect x="10" y="-3.5" width="6" height="7" rx="1.5"/></g></defs><rect width="90" height="90" fill="#F6F2E7"/><g opacity=".8"><use href="#b" x="8" y="14"/></g><g opacity=".8"><use href="#b" x="52" y="58"/></g><path d="M0 45H90" stroke="#0B0B0C" stroke-opacity=".05"/></svg>') },
   { key:"none", label:"سادة", css:"", ov:1 },
   { key:"pinstripe", label:"بنسترايب", size:"28px 28px", ov:0.15,
     css: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><rect width="28" height="28" fill="#F6F2E7"/><rect x="3" width="1.2" height="28" fill="#0B0B0C" opacity=".09"/><rect x="17" width=".8" height="28" fill="#C9A227" opacity=".22"/></svg>') },
@@ -586,9 +732,9 @@ const state = {
   closedMonths:[], closedMonthsLoaded:false,
   expenseFrom:"", expenseTo:"",
   profitsFrom:"", profitsTo:"",
-  reportsFrom:"", reportsTo:"",
+  reportsFrom:"", reportsTo:"", closeDate:"",
   modal:null, usersCache:[],
-  theme:{ preset:"none", ov:0.9, image:"" },
+  theme:{ preset:"suits", ov:0.12, image:"" },
   online:true,
 };
 
@@ -855,7 +1001,8 @@ function renderSidebar(){
     '<div style="padding:0 14px">'+tapeRule()+'</div>' +
     '<nav style="flex:1;overflow-y:auto;padding:10px">' + items + '</nav>' +
     (isAdmin() ? '<div style="padding:0 14px"><button class="sidebar-foot-btn" id="btnUsers" style="margin-bottom:8px">'+icon("users",15)+' إدارة المستخدمين والصلاحيات</button>' +
-      '<button class="sidebar-foot-btn" id="btnTheme" style="margin-bottom:8px">'+icon("gift",15)+' المظهر والخلفية</button></div>' : '') +
+      '<button class="sidebar-foot-btn" id="btnTheme" style="margin-bottom:8px">'+icon("gift",15)+' المظهر والخلفية</button>' +
+      '<button class="sidebar-foot-btn" id="btnBackup" style="margin-bottom:8px">'+icon("note",15)+' نسخة احتياطية وتصدير</button></div>' : '') +
     '<div style="padding:0 14px 14px"><button class="sidebar-foot-btn" id="btnLogout">'+icon("logout",15)+' تسجيل الخروج</button></div>' +
   '</div>';
 }
@@ -909,6 +1056,15 @@ function renderComingSoon(current){
 /* =========================================================
    Dashboard
    ========================================================= */
+function backupReminderHtml(){
+  if (!isAdmin()) return "";
+  let last = ""; try { last = localStorage.getItem("tux_last_backup") || ""; } catch(e){}
+  let days = 999;
+  if (last){ days = Math.floor((new Date(todayStr()) - new Date(last)) / 86400000); }
+  if (days < 7) return "";
+  return '<div class="card" data-open-backup="1" style="background:var(--cream);border-color:var(--gold);display:flex;align-items:center;gap:10px;margin-bottom:16px;cursor:pointer">'+
+    icon("note",17,"var(--amber)")+'<div style="font-size:13px;color:#6b4e0a">'+(last ? 'عدّى '+days+' يوم على آخر نسخة احتياطية' : 'لسه معملتش نسخة احتياطية من بياناتك')+' — دوس هنا وخد نسخة</div></div>';
+}
 function greetingText(){
   const h = new Date().getHours();
   const name = state.username || "";
@@ -1093,6 +1249,7 @@ function renderDashboard(){
       icon("warn",17,"var(--amber)")+'<div style="font-size:13px;color:#6b4e0a">في '+lowStock+' صنف الكمية فيه وصلت 2 أو أقل — راجع المخزون</div></div>' : '') +
     (lateCount > 0 ? '<div class="card" style="background:var(--red-bg);border-color:var(--red);display:flex;align-items:center;gap:10px;margin-bottom:16px;cursor:pointer" data-view="rental">'+
       icon("warn",17,"var(--red)")+'<div style="font-size:13px;color:var(--red)">في '+lateCount+' إيجار عدّى ميعاد الإرجاع — دوس هنا وراجعهم</div></div>' : '') +
+    backupReminderHtml() +
     financeBlock +
     topSellerBlock +
     '<div class="card" style="margin-bottom:14px">' +
@@ -1202,6 +1359,7 @@ function customersListHtml(){
         '<div style="flex:1;min-width:0">' +
           '<div style="font-weight:600;color:var(--navy);font-size:14.5px">'+esc(c.name||"بدون اسم")+'</div>' +
           (c.phone ? '<div style="font-size:12.5px;color:var(--ink-soft);display:flex;align-items:center;gap:4px;margin-top:2px">'+icon("phone",11)+' '+esc(c.phone)+'</div>' : '') +
+          (function(){ const cs = customerSummary(c.name); return cs.ops ? '<div style="font-size:12px;color:var(--ink-soft);margin-top:2px">'+cs.ops+' عملية'+(cs.owed>0?' · <b style="color:var(--red)">عليه '+cs.owed+' ج.م</b>':'')+'</div>' : ''; })() +
         '</div>' +
         '<div style="display:flex;gap:6px" data-stop="1">' +
           '<button class="btn-icon" data-edit-cust="'+c.id+'">'+icon("pencil",15,"var(--navy)")+'</button>' +
@@ -1259,6 +1417,7 @@ function rentalListHtml(){
           (rtot>0 && rrem>0 ? '<div style="font-size:12px;margin-top:3px;color:var(--ink-soft)">مدفوع '+rpaid+' · <b style="color:var(--red)">متبقي '+rrem+' ج.م</b></div>' : '') +
         '</div>' +
         '<div style="display:flex;gap:6px" data-stop="1">' +
+          ((effectiveRentalStatus(r)==="active" || effectiveRentalStatus(r)==="late") ? '<button class="btn-icon" data-wa-rental="'+r.id+'" title="تذكير واتساب">'+icon("phone",15,"var(--green)")+'</button>' : '') +
           (rrem>0 ? '<button class="btn-icon" data-collect-rental="'+r.id+'" style="width:auto;padding:0 8px;font-size:11.5px;color:var(--red);border-color:var(--red)">تحصيل</button>' : '') +
           '<button class="btn-icon" data-edit-rental="'+r.id+'">'+icon("pencil",15,"var(--navy)")+'</button>' +
           '<button class="btn-icon" data-del-rental="'+r.id+'">'+icon("trash",15,"var(--red)")+'</button>' +
@@ -1692,7 +1851,7 @@ function reportsContentHtml(){
 
   // top rented items (respects the date range picker)
   const rentCount = {};
-  rentalsInRange.forEach(r => { const k = r.itemDesc || "—"; rentCount[k] = (rentCount[k]||0) + 1; });
+  rentalsInRange.forEach(r => { const its = rentalItemsOf(r); (its.length ? its : [{desc:"—"}]).forEach(l => { const k = l.desc || "—"; rentCount[k] = (rentCount[k]||0) + 1; }); });
   const topRented = Object.keys(rentCount).sort((a,b) => rentCount[b]-rentCount[a]).slice(0,5);
 
   const owed = outstandingList();
@@ -1700,10 +1859,48 @@ function reportsContentHtml(){
   const owedHtml = owed.length === 0 ? '<div style="font-size:12.5px;color:var(--ink-soft)">مفيش متبقي عند أي عميل ✓</div>' :
     owed.slice(0,12).map(function(x,idx){
       return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;'+(idx<Math.min(owed.length,12)-1?'border-bottom:1px solid var(--line)':'')+'">' +
-        '<div style="min-width:0"><div style="font-size:13px;color:var(--ink);font-weight:600">'+esc(x.name)+' <span style="font-size:11px;color:var(--ink-soft);font-weight:400">'+(x.kind==="rental"?"إيجار":"بيع")+(x.date?" · "+esc(x.date):"")+'</span></div>' +
+        '<div style="min-width:0"><div style="font-size:13px;color:var(--ink);font-weight:600">'+esc(x.name)+' <span style="font-size:11px;color:var(--ink-soft);font-weight:400">'+(x.kind==="rental"?"إيجار":"بيع")+(x.date?" · "+esc(x.date):"")+'</span>'+(function(){ if(!x.date) return ""; const d = Math.floor((new Date(todayStr()) - new Date(x.date)) / 86400000); return d>0 ? ' <span class="badge" style="background:'+(d>30?"var(--red-bg)":"var(--amber-bg)")+';color:'+(d>30?"var(--red)":"var(--amber)")+'">من '+d+' يوم</span>' : ''; })()+'</div>' +
           '<div style="font-size:11.5px;color:var(--ink-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(x.desc)+'</div></div>' +
         '<b style="font-size:13px;color:var(--red);flex-shrink:0">'+x.remaining+' ج.م</b></div>';
     }).join("") + (owed.length>12 ? '<div style="font-size:11.5px;color:var(--ink-soft);padding-top:8px">و '+(owed.length-12)+' حالة تانية…</div>' : '');
+  // ---- daily closing (admin) ----
+  const closeDay = state.closeDate || todayStr();
+  let closeHtml = "";
+  if (isAdmin()){
+    const dc = dailyCloseData(closeDay);
+    closeHtml = '<div class="card" style="margin-bottom:16px">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px"><span style="font-weight:700;color:var(--navy);font-size:14px">قفل اليومية</span>' +
+      '<input class="input" type="date" id="closeDate" value="'+esc(closeDay)+'" style="width:auto;padding:6px 10px;font-size:13px"/></div>' +
+      (dc.list.length === 0 ? '<div style="font-size:12.5px;color:var(--ink-soft)">مفيش عمليات ولا تحصيلات في اليوم ده</div>' :
+        dc.list.map(u => '<div style="display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px"><span style="font-weight:600;color:var(--navy)">'+esc(u.name)+' <span style="font-weight:400;color:var(--ink-soft);font-size:11.5px">'+u.ops+' عملية · '+u.booked+' ج.م</span></span><b style="color:var(--green)">كاش '+u.cash+'</b></div>').join("")) +
+      '<div style="display:flex;justify-content:space-between;padding-top:10px;font-size:13px"><span style="color:var(--ink-soft)">إجمالي الكاش المحصّل</span><b>'+dc.totals.cash+' ج.م</b></div>' +
+      '<div style="display:flex;justify-content:space-between;padding-top:4px;font-size:13px"><span style="color:var(--ink-soft)">مصروفات اليوم</span><b style="color:var(--red)">'+dc.expenses+' ج.م</b></div>' +
+      '<div style="display:flex;justify-content:space-between;padding-top:8px;margin-top:8px;border-top:1px solid var(--line);font-size:14.5px"><b style="color:var(--navy)">الصافي في الدرج</b><b style="color:'+(dc.drawer>=0?"var(--green)":"var(--red)")+'">'+dc.drawer+' ج.م</b></div>' +
+      '<button class="btn-secondary" id="closeWa" style="margin-top:12px;padding:9px;font-size:13px">إرسال ملخص اليوم على واتساب</button></div>';
+  }
+  // ---- top sold items (range) ----
+  const soldMap = {};
+  salesInRange.forEach(s => saleLinesOf(s).forEach(l => {
+    const k = l.desc || "—"; const q = Number(l.qty)||0, rev = q*(Number(l.unitPrice)||0);
+    const it = l.itemId ? state.inventory.find(x => x.id === l.itemId) : null; const cost = it ? Number(it.costPrice)||0 : 0;
+    const m = soldMap[k] || (soldMap[k] = { qty:0, rev:0, profit:0, hasCost:false });
+    m.qty += q; m.rev += rev; if (cost > 0){ m.profit += rev - q*cost; m.hasCost = true; }
+  }));
+  const soldKeys = Object.keys(soldMap).sort((a,b) => soldMap[b].qty - soldMap[a].qty).slice(0,5);
+  const soldHtml = soldKeys.length === 0 ? '<div style="font-size:12.5px;color:var(--ink-soft)">لسه مفيش مبيعات في الفترة دي</div>' :
+    soldKeys.map((k,idx) => '<div style="display:flex;justify-content:space-between;gap:8px;padding:8px 0;'+(idx<soldKeys.length-1?'border-bottom:1px solid var(--line)':'')+'">' +
+      '<span style="font-size:13px;color:var(--ink)">'+esc(k)+'</span><span style="font-size:12.5px;text-align:left;flex-shrink:0"><b style="color:var(--navy)">'+soldMap[k].qty+' قطعة</b> · '+soldMap[k].rev+' ج.م' +
+      (isAdmin() && soldMap[k].hasCost ? ' · <span style="color:var(--green)">ربح '+soldMap[k].profit+'</span>' : '') + '</span></div>').join("");
+  // ---- late rentals ----
+  const lateList = state.rentals.filter(r => effectiveRentalStatus(r) === "late");
+  const lateHtml = lateList.length === 0 ? '<div style="font-size:12.5px;color:var(--ink-soft)">مفيش إيجارات متأخرة ✓</div>' :
+    lateList.map((r,idx) => {
+      const days = r.dueDate ? Math.max(0, Math.floor((new Date(todayStr()) - new Date(r.dueDate)) / 86400000)) : 0;
+      return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;'+(idx<lateList.length-1?'border-bottom:1px solid var(--line)':'')+'">' +
+        '<div style="min-width:0"><div style="font-size:13px;font-weight:600;color:var(--ink)">'+esc(r.customerName||"بدون اسم")+(days?' <span style="font-size:11.5px;color:var(--red);font-weight:400">متأخر '+days+' يوم</span>':'')+'</div>' +
+        '<div style="font-size:11.5px;color:var(--ink-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(r.itemDesc||"")+'</div></div>' +
+        '<button class="btn-icon" data-wa-rental="'+r.id+'" style="flex-shrink:0">'+icon("phone",15,"var(--green)")+'</button></div>';
+    }).join("");
   const statCards = [
     { label:"عمليات إيجار نشطة", value:activeRentals, icon:"shirt", color:"var(--amber)" },
     { label:"إيجارات متأخرة", value:lateRentals, icon:"warn", color:"var(--red)" },
@@ -1747,12 +1944,16 @@ function reportsContentHtml(){
       const exp = state.expenses.filter(x => monthKeyOf(x.date)===mKey).reduce((sum,x) => sum+(Number(x.amount)||0),0);
       const net = salesRev + rentRev - exp;
       const closed = state.closedMonths.indexOf(mKey) !== -1;
+      const pk = (function(){ const p = mKey.split("-"); let y = Number(p[0]), m = Number(p[1]) - 1; if (m === 0){ m = 12; y--; } return y + "-" + String(m).padStart(2,"0"); })();
+      const prevRev = state.sales.filter(s => monthKeyOf(s.date)===pk).reduce((sum,s) => sum+(Number(s.total)||0),0) + state.rentals.filter(r => monthKeyOf(r.rentDate)===pk).reduce((sum,r) => sum+(Number(r.price)||0),0);
+      const chg = prevRev > 0 ? Math.round(((salesRev+rentRev) - prevRev) / prevRev * 100) : null;
+      const cmpHtml = (isAdmin() && chg !== null) ? '<div style="font-size:11.5px;margin-bottom:4px;color:'+(chg>=0?"var(--green)":"var(--red)")+'">'+(chg>=0?"▲ ":"▼ ")+Math.abs(chg)+'% الإيرادات عن '+esc(monthLabelOf(pk))+'</div>' : '';
       return '<div style="padding:12px 0;border-bottom:1px solid var(--line)">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">' +
           '<span style="font-weight:700;color:var(--navy);font-size:13.5px">'+esc(monthLabelOf(mKey))+'</span>' +
           (closed ? '<span class="badge" style="background:var(--green-bg);color:var(--green)">مقفول</span>' : '<span class="badge" style="background:var(--amber-bg);color:var(--amber)">مفتوح</span>') +
         '</div>' +
-        '<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--ink-soft);margin-bottom:2px"><span>إيرادات</span><span>'+(salesRev+rentRev)+' ج.م</span></div>' +
+        '<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--ink-soft);margin-bottom:2px"><span>إيرادات</span><span>'+(salesRev+rentRev)+' ج.م</span></div>' + cmpHtml +
         '<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--ink-soft);margin-bottom:4px"><span>مصروفات</span><span>'+exp+' ج.م</span></div>' +
         '<div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700"><span style="color:var(--navy)">صافي الشهر</span><span style="color:'+(net>=0?"var(--green)":"var(--red)")+'">'+net+' ج.م</span></div>' +
       '</div>';
@@ -1769,6 +1970,13 @@ function reportsContentHtml(){
     '<div class="card" style="margin-bottom:16px">' +
       '<div style="font-weight:700;color:var(--navy);font-size:14px;margin-bottom:10px">أكتر الأصناف تأجيراً'+(hasRange?" في الفترة دي":"")+'</div>' +
       topRentedHtml +
+    '</div>' +
+    closeHtml +
+    '<div class="card" style="margin-bottom:16px">' +
+      '<div style="font-weight:700;color:var(--navy);font-size:14px;margin-bottom:10px">إيجارات متأخرة (تذكير واتساب)</div>' + lateHtml +
+    '</div>' +
+    '<div class="card" style="margin-bottom:16px">' +
+      '<div style="font-weight:700;color:var(--navy);font-size:14px;margin-bottom:10px">أكتر الأصناف مبيعاً'+(hasRange?" في الفترة دي":"")+'</div>' + soldHtml +
     '</div>' +
     '<div class="card" style="margin-bottom:16px">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><span style="font-weight:700;color:var(--navy);font-size:14px">مديونيات العملاء (المتبقي)</span><b style="color:var(--red);font-size:14px">'+owedTotal+' ج.م</b></div>' +
@@ -1839,6 +2047,7 @@ function renderModalInto(){
   else if (m.type === "package") host.innerHTML = renderPackageModal(m.data);
   else if (m.type === "users") host.innerHTML = renderUsersModal();
   else if (m.type === "theme") host.innerHTML = renderThemeModal();
+  else if (m.type === "backup") host.innerHTML = renderBackupModal();
   else if (m.type === "collect") host.innerHTML = renderCollectModal(m);
   else if (m.type === "invoice") host.innerHTML = renderInvoiceModal(m);
   else if (m.type === "confirmDeleteItem") host.innerHTML = confirmHtml("هل تريد حذف هذا الصنف من المخزون؟");
@@ -2043,7 +2252,8 @@ function renderPackageModal(p){
 }
 
 /* ---- rental modal ---- */
-function inventoryPickerOptions(selectedId, placeholder){
+function inventoryPickerOptions(selectedId, placeholder, query){
+  const qTokens = (query||"").toLowerCase().split(/\s+/).filter(Boolean);
   let opts = '<option value=""'+(!selectedId?" selected":"")+'>'+(placeholder || "-- اختار من المخزون (اختياري) --")+'</option>';
   const sorted = state.inventory.slice().sort((a,b) => {
     const ta = (a.type||""), tb = (b.type||"");
@@ -2055,26 +2265,40 @@ function inventoryPickerOptions(selectedId, placeholder){
   });
   sorted.forEach(it => {
     const avail = availableQtyOf(it);
+    if (qTokens.length && selectedId !== it.id){
+      const hay = itemLabel(it).toLowerCase();
+      if (!qTokens.every(t => hay.indexOf(t) !== -1)) return;
+    }
     const label = (it.type||"") + (it.name?" - "+it.name:"") + (it.size?" - مقاس "+it.size:"") + (it.color?" - "+it.color:"") + " (متاح "+avail+")";
     opts += '<option value="'+esc(it.id)+'"'+(selectedId===it.id?" selected":"")+(avail<=0 && selectedId!==it.id?" disabled":"")+'>'+esc(label)+'</option>';
   });
   return opts;
 }
 
+function rentalLineHtml(l){
+  return '<div class="rline" style="border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--cream)">' +
+    '<div style="display:flex;gap:6px;margin-bottom:8px;align-items:flex-start">'+taHtml("r-item", l.itemId)+
+    '<button type="button" class="btn-icon r-del" style="flex-shrink:0;width:42px;height:44px">'+icon("trash",15,"var(--red)")+'</button></div>' +
+    '<input class="input r-desc" value="'+esc(l.desc)+'" placeholder="وصف الصنف المؤجر"/>' +
+    '<div class="r-warn" style="display:none;font-size:11.5px;color:var(--amber);margin-top:6px">⚠ صنف خارج المخزون — مش هيتخصم من الكميات</div>' +
+  '</div>';
+}
 function renderRentalModal(r){
   const rExists = state.rentals.some(x => x.id === r.id);
   let statusOpts = RENTAL_STATUS.map(s => '<option value="'+s.value+'"'+(r.status===s.value?" selected":"")+'>'+s.label+'</option>').join("");
+  let items = rentalItemsOf(r); if (!items.length) items = [{ itemId:"", desc:"" }];
   const body = '' +
     '<div style="display:flex;flex-direction:column;gap:12px">' +
-      '<div><label class="label">اسم العميل</label><input class="input" id="m_rcust" value="'+esc(r.customerName)+'" placeholder="اسم العميل"/></div>' +
-      '<div><label class="label">اختار الصنف من المخزون</label><select class="input" id="m_ritemsel">'+inventoryPickerOptions(r.itemId)+'</select></div>' +
-      '<div><label class="label">وصف الصنف المؤجر</label><input class="input" id="m_ritem" value="'+esc(r.itemDesc)+'" placeholder="مثال: بدلة كحلي مقاس 50"/></div>' +
+      '<div><label class="label">اسم العميل</label><input class="input" id="m_rcust" list="custNames" value="'+esc(r.customerName)+'" placeholder="اسم العميل"/>'+customerDatalistHtml()+'</div>' +
+      '<div style="font-size:13px;font-weight:700;color:var(--navy)">الأصناف المؤجرة</div>' +
+      '<div id="m_rlines" style="display:flex;flex-direction:column;gap:10px">' + items.map(rentalLineHtml).join("") + '</div>' +
+      '<button type="button" class="btn-secondary" id="m_raddline">+ إضافة صنف تاني (قميص، جزمة...)</button>' +
       '<div style="display:flex;gap:10px">' +
         '<div style="flex:1"><label class="label">تاريخ الإيجار</label><input class="input" id="m_rrentdate" type="date" value="'+esc(r.rentDate)+'"/></div>' +
         '<div style="flex:1"><label class="label">تاريخ الإرجاع المتوقع</label><input class="input" id="m_rduedate" type="date" value="'+esc(r.dueDate)+'"/></div>' +
       '</div>' +
       '<div style="display:flex;gap:10px">' +
-        '<div style="flex:1"><label class="label">سعر الإيجار</label><input class="input" id="m_rprice" type="number" min="0" value="'+esc(r.price)+'" placeholder="ج.م"/></div>' +
+        '<div style="flex:1"><label class="label">سعر الإيجار (الإجمالي)</label><input class="input" id="m_rprice" type="number" min="0" data-manual="'+((rExists||r.price)?"1":"")+'" value="'+esc(r.price)+'" placeholder="ج.م"/></div>' +
         '<div style="flex:1"><label class="label">تأمين يُرد للعميل (اختياري)</label><input class="input" id="m_rdeposit" type="number" min="0" value="'+esc(r.deposit)+'" placeholder="ج.م"/></div>' +
       '</div>' +
       '<div style="background:var(--cream);border:1px solid var(--line);border-radius:12px;padding:12px">' +
@@ -2088,15 +2312,15 @@ function renderRentalModal(r){
       '<div id="m_rerr" class="err" style="display:none"></div>' +
       '<button class="btn-primary" id="m_rsave">حفظ</button>' +
     '</div>';
-  return modalShellHtml(r.customerName ? "تعديل عملية الإيجار" : "إيجار جديد", body) + '<input type="hidden" id="m_rid" value="'+r.id+'"/><input type="hidden" id="m_r_stockadjusted" value="'+(r.stockAdjusted?"true":"false")+'"/>';
+  return modalShellHtml(rExists ? "تعديل عملية الإيجار" : "إيجار جديد", body) + '<input type="hidden" id="m_rid" value="'+r.id+'"/>';
 }
 
 /* ---- sale modal (multi-line invoice) ---- */
 function saleLineHtml(l){
   const q = (l.qty === undefined || l.qty === "") ? 1 : l.qty;
   return '<div class="sline" style="border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--cream)">' +
-    '<div style="display:flex;gap:6px;margin-bottom:8px"><select class="input s-item" style="flex:1">'+inventoryPickerOptions(l.itemId, "-- اختار الصنف من المخزون --")+'</select>' +
-    '<button type="button" class="btn-icon s-del" style="flex-shrink:0;width:42px;height:auto">'+icon("trash",15,"var(--red)")+'</button></div>' +
+    '<div style="display:flex;gap:6px;margin-bottom:8px;align-items:flex-start">'+taHtml("s-item", l.itemId)+
+    '<button type="button" class="btn-icon s-del" style="flex-shrink:0;width:42px;height:44px">'+icon("trash",15,"var(--red)")+'</button></div>' +
     '<input class="input s-desc" style="margin-bottom:8px" value="'+esc(l.desc)+'" placeholder="وصف الصنف (بيتكتب تلقائي لما تختاره)"/>' +
     '<div style="display:flex;gap:8px;align-items:flex-end">' +
       '<div style="flex:1"><label class="label" style="font-size:11.5px">الكمية</label><input class="input s-qty" type="number" min="1" value="'+esc(q)+'"/></div>' +
@@ -2114,7 +2338,7 @@ function renderSaleModal(s){
   const body = '' +
     '<div style="display:flex;flex-direction:column;gap:12px">' +
       '<div style="display:flex;gap:10px">' +
-        '<div style="flex:1.4"><label class="label">اسم العميل (اختياري)</label><input class="input" id="m_scust" value="'+esc(s.customerName)+'" placeholder="عميل مباشر"/></div>' +
+        '<div style="flex:1.4"><label class="label">اسم العميل (اختياري)</label><input class="input" id="m_scust" list="custNames" value="'+esc(s.customerName)+'" placeholder="عميل مباشر"/>'+customerDatalistHtml()+'</div>' +
         '<div style="flex:1"><label class="label">التاريخ</label><input class="input" id="m_sdate" type="date" value="'+esc(s.date)+'"/></div>' +
       '</div>' +
       '<div style="font-size:13px;font-weight:700;color:var(--navy)">المنتجات في الفاتورة</div>' +
@@ -2302,6 +2526,8 @@ function bindShellEvents(){
   });
   const btnUsersEl = document.getElementById("btnUsers");
   if (btnUsersEl) btnUsersEl.addEventListener("click", () => openUsersModal());
+  const btnBackupEl = document.getElementById("btnBackup");
+  if (btnBackupEl) btnBackupEl.addEventListener("click", () => openModal({ type:"backup" }));
   const btnThemeEl = document.getElementById("btnTheme");
   if (btnThemeEl) btnThemeEl.addEventListener("click", () => { state.themeDraft = Object.assign({}, state.theme); openModal({ type:"theme" }); });
   document.getElementById("btnLogout").addEventListener("click", () => { state.authed = false; state.userRole = ""; state.userPermissions = null; state.modal = null; boot(); });
@@ -2311,6 +2537,7 @@ function bindShellEvents(){
     el.addEventListener("click", () => { state.view = el.getAttribute("data-view"); render(); });
   });
 
+  document.querySelectorAll("[data-open-backup]").forEach(el => el.addEventListener("click", () => openModal({ type:"backup" })));
   if (state.view === "inventory") bindInventoryEvents();
   if (state.view === "customers") bindCustomersEvents();
   if (state.view === "rental") bindRentalEvents();
@@ -2415,6 +2642,15 @@ function refreshRentalList(){
   bindRentalListEvents();
 }
 function bindRentalListEvents(){
+  document.querySelectorAll("[data-wa-rental]").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const r = state.rentals.find(x => x.id === btn.getAttribute("data-wa-rental")); if (!r) return;
+      const rem = remainingOf(r, rentalTotal(r));
+      const txt = "أهلاً " + (r.customerName||"") + "، تذكير من " + (state.shopName||"TUX") + ": ميعاد إرجاع (" + (r.itemDesc||"") + ")" + (r.dueDate ? " يوم " + r.dueDate : "") + "." + (rem>0 ? " المتبقي عليك " + rem + " ج.م." : "") + " شكراً لتعاملك معانا.";
+      window.open(waLink(phoneOfName(r.customerName), txt), "_blank");
+    });
+  });
   document.querySelectorAll("[data-collect-rental]").forEach(btn => {
     btn.addEventListener("click", (e) => { e.stopPropagation(); openModal({ type:"collect", kind:"rental", id: btn.getAttribute("data-collect-rental") }); });
   });
@@ -2683,8 +2919,42 @@ function refreshReportsContent(){
   host.innerHTML = reportsContentHtml();
   bindReportsEvents();
 }
+function sendRentalReminder(id){
+  const r = state.rentals.find(x => x.id === id); if (!r) return;
+  const rem = remainingOf(r, rentalTotal(r));
+  const txt = "أهلاً " + (r.customerName||"") + "، تذكير من " + (state.shopName||"TUX") + ": ميعاد إرجاع (" + (r.itemDesc||"") + ")" + (r.dueDate ? " يوم " + r.dueDate : "") + "." + (rem>0 ? " المتبقي عليك " + rem + " ج.م." : "") + " شكراً لتعاملك معانا.";
+  window.open(waLink(phoneOfName(r.customerName), txt), "_blank");
+}
+function dailyCloseData(day){
+  const users = {};
+  const U = (n) => users[n||"غير معروف"] || (users[n||"غير معروف"] = { ops:0, booked:0, cash:0 });
+  state.sales.forEach(s => {
+    if (s.date === day){ const u = U(s.createdBy); u.ops++; u.booked += saleTotal(s); }
+    paymentsOf(s, saleTotal(s), "date").forEach(p => { if (p.date === day) U(p.by || s.createdBy).cash += Number(p.amount)||0; });
+  });
+  state.rentals.forEach(r => {
+    if (r.rentDate === day){ const u = U(r.createdBy); u.ops++; u.booked += rentalTotal(r); }
+    paymentsOf(r, rentalTotal(r), "rentDate").forEach(p => { if (p.date === day) U(p.by || r.createdBy).cash += Number(p.amount)||0; });
+  });
+  const expenses = state.expenses.filter(x => x.date === day).reduce((sum,x) => sum + (Number(x.amount)||0), 0);
+  const list = Object.keys(users).map(k => Object.assign({ name:k }, users[k]));
+  const totals = list.reduce((t,u) => ({ ops:t.ops+u.ops, booked:t.booked+u.booked, cash:t.cash+u.cash }), { ops:0, booked:0, cash:0 });
+  return { list, totals, expenses, drawer: totals.cash - expenses };
+}
+function dailyCloseText(day){
+  const d = dailyCloseData(day);
+  let t = (state.shopName||"TUX") + " — قفل يوم " + day + "\n";
+  d.list.forEach(u => { t += "• " + u.name + ": " + u.ops + " عملية، مبيعات/إيجارات " + u.booked + " ج.م، كاش " + u.cash + " ج.م\n"; });
+  t += "إجمالي الكاش المحصّل: " + d.totals.cash + " ج.م\nمصروفات اليوم: " + d.expenses + " ج.م\nالصافي في الدرج: " + d.drawer + " ج.م";
+  return t;
+}
 function bindReportsEvents(){
   bindDateRangeEvents("rep", (from,to) => { state.reportsFrom = from; state.reportsTo = to; }, refreshReportsContent);
+  const cd = document.getElementById("closeDate");
+  if (cd) cd.addEventListener("change", () => { state.closeDate = cd.value; refreshReportsContent(); });
+  const cw = document.getElementById("closeWa");
+  if (cw) cw.addEventListener("click", () => window.open("https://wa.me/?text=" + encodeURIComponent(dailyCloseText(state.closeDate || todayStr()).replace(/\\n/g, "\n")), "_blank"));
+  document.querySelectorAll("[data-wa-rental]").forEach(b => b.addEventListener("click", () => sendRentalReminder(b.getAttribute("data-wa-rental"))));
 }
 
 /* ---- modal events ---- */
@@ -2699,6 +2969,15 @@ function bindModalEvents(){
   if (confirmBackdrop){
     confirmBackdrop.addEventListener("click", (e) => { if (e.target === confirmBackdrop){ closeModal(); } });
   }
+
+  // backup modal
+  document.querySelectorAll("[data-backup]").forEach(btn => btn.addEventListener("click", async () => {
+    const msg = document.getElementById("backupMsg");
+    const orig = btn.textContent; btn.disabled = true; btn.textContent = "جاري التجهيز...";
+    try { await runBackup(btn.getAttribute("data-backup")); msg.textContent = "تم — الملف اتنزّل على جهازك"; msg.style.color = "var(--green)"; }
+    catch(e){ msg.textContent = "حصل خطأ، تأكد من الإنترنت وجرب تاني"; msg.style.color = "var(--red)"; }
+    msg.style.display = "block"; btn.disabled = false; btn.textContent = orig;
+  }));
 
   // theme modal
   const themeSaveBtn = document.getElementById("themeSave");
@@ -2944,16 +3223,43 @@ function bindModalEvents(){
   }
 
   // item pickers (rental & sale) — auto-fill description and price from inventory
-  const rItemSel = document.getElementById("m_ritemsel");
-  if (rItemSel) rItemSel.addEventListener("change", () => {
-    const it = state.inventory.find(x => x.id === rItemSel.value);
-    if (it){
-      const descEl = document.getElementById("m_ritem");
-      const priceEl = document.getElementById("m_rprice");
-      if (descEl && !descEl.value.trim()) descEl.value = (it.type||"") + (it.name?" - "+it.name:"") + (it.size?" مقاس "+it.size:"");
-      if (priceEl && it.rentPrice) priceEl.value = it.rentPrice;
-    }
-  });
+  // rental cart (multi-item)
+  const rLines = document.getElementById("m_rlines");
+  if (rLines){
+    const priceEl0 = document.getElementById("m_rprice");
+    priceEl0.addEventListener("input", () => { priceEl0.dataset.manual = "1"; });
+    const refreshWarn = () => rLines.querySelectorAll(".rline").forEach(row => {
+      row.querySelector(".r-warn").style.display = (!row.querySelector(".r-item").value && row.querySelector(".r-desc").value.trim()) ? "block" : "none";
+    });
+    const autoPrice = () => {
+      if (priceEl0.dataset.manual === "1") return;
+      let sum = 0; rLines.querySelectorAll(".r-item").forEach(sel => { const it = state.inventory.find(x => x.id === sel.value); if (it) sum += Number(it.rentPrice)||0; });
+      if (sum > 0){ priceEl0.value = sum; priceEl0.dispatchEvent(new Event("calc")); }
+    };
+    rLines.addEventListener("change", (e) => {
+      if (e.target.classList.contains("r-item")){
+        const row = e.target.closest(".rline");
+        const it = state.inventory.find(x => x.id === e.target.value);
+        if (it) row.querySelector(".r-desc").value = itemLabel(it);
+        autoPrice();
+      }
+      refreshWarn();
+    });
+    rLines.addEventListener("input", () => refreshWarn());
+    bindTypeahead(rLines);
+    rLines.addEventListener("click", (e) => {
+      const b = e.target.closest(".r-del"); if (!b) return;
+      const rows = rLines.querySelectorAll(".rline");
+      if (rows.length > 1) b.closest(".rline").remove();
+      else { rows[0].querySelector(".r-item").value = ""; rows[0].querySelector(".r-desc").value = ""; rows[0].querySelector(".ta-in").value = ""; }
+      autoPrice(); refreshWarn();
+    });
+    document.getElementById("m_raddline").addEventListener("click", () => {
+      rLines.insertAdjacentHTML("beforeend", rentalLineHtml({ itemId:"", desc:"" }));
+      const rows = rLines.querySelectorAll(".rline"); rows[rows.length-1].scrollIntoView({ behavior:"smooth", block:"center" });
+    });
+    refreshWarn();
+  }
   // rental: live remaining calc
   const rPriceEl = document.getElementById("m_rprice"), rPaidEl = document.getElementById("m_rpaid");
   if (rPriceEl && rPaidEl){
@@ -2963,7 +3269,7 @@ function bindModalEvents(){
       const remEl = document.getElementById("m_rrem");
       remEl.textContent = rem + " ج.م"; remEl.style.color = rem > 0 ? "var(--red)" : "var(--green)";
     };
-    rPriceEl.addEventListener("input", calcR); rPaidEl.addEventListener("input", calcR);
+    rPriceEl.addEventListener("input", calcR); rPriceEl.addEventListener("calc", calcR); rPaidEl.addEventListener("input", calcR);
     document.getElementById("m_rpayfull").addEventListener("click", () => { rPaidEl.value = rPriceEl.value || 0; calcR(); });
     calcR();
   }
@@ -3004,12 +3310,13 @@ function bindModalEvents(){
       calcSale();
     });
     sLines.addEventListener("input", calcSale);
+    bindTypeahead(sLines);
     sLines.addEventListener("click", (e) => {
       const b = e.target.closest(".s-del");
       if (!b) return;
       const rows = sLines.querySelectorAll(".sline");
       if (rows.length > 1) b.closest(".sline").remove();
-      else { const r0 = rows[0]; r0.querySelector(".s-item").value = ""; r0.querySelector(".s-desc").value = ""; r0.querySelector(".s-qty").value = 1; r0.querySelector(".s-price").value = ""; }
+      else { const r0 = rows[0]; r0.querySelector(".s-item").value = ""; r0.querySelector(".ta-in").value = ""; r0.querySelector(".s-desc").value = ""; r0.querySelector(".s-qty").value = 1; r0.querySelector(".s-price").value = ""; }
       calcSale();
     });
     document.getElementById("m_saddline").addEventListener("click", () => {
@@ -3037,7 +3344,7 @@ function bindModalEvents(){
     });
     document.getElementById("m_invwa").addEventListener("click", () => {
       const s = invSale(); if (!s) return;
-      const w = window.open("https://wa.me/?text=" + encodeURIComponent(invoiceText(s)), "_blank");
+      const w = window.open(waLink(phoneOfName(s.customerName), invoiceText(s)), "_blank");
       if (!w) msg("المتصفح منع فتح واتساب — اسمح بالنوافذ المنبثقة وجرب تاني");
     });
   }
@@ -3140,13 +3447,11 @@ function bindModalEvents(){
     }
   });
 
-  // rental save
+  // rental save (multi-item, stock in/out, deposit)
   const mRSave = document.getElementById("m_rsave");
   if (mRSave) mRSave.addEventListener("click", async () => {
     const id = document.getElementById("m_rid").value;
     const customerName = document.getElementById("m_rcust").value.trim();
-    const itemId = document.getElementById("m_ritemsel").value;
-    const itemDesc = document.getElementById("m_ritem").value.trim();
     const rentDate = document.getElementById("m_rrentdate").value;
     const dueDate = document.getElementById("m_rduedate").value;
     const price = document.getElementById("m_rprice").value;
@@ -3154,43 +3459,50 @@ function bindModalEvents(){
     const paid = Number(document.getElementById("m_rpaid").value)||0;
     const status = document.getElementById("m_rstatus").value;
     const notes = document.getElementById("m_rnotes").value.trim();
-    const prevAdjusted = document.getElementById("m_r_stockadjusted").value === "true";
     const errEl = document.getElementById("m_rerr");
-    if (!customerName){ errEl.textContent = "اكتب اسم العميل"; errEl.style.display = "block"; return; }
-    if (!itemDesc){ errEl.textContent = "اكتب وصف الصنف المؤجر"; errEl.style.display = "block"; return; }
-    if (paid < 0 || paid > (Number(price)||0)){ errEl.textContent = "العربون/المدفوع لازم يكون أقل من أو يساوي سعر الإيجار"; errEl.style.display = "block"; return; }
+    const fail = (t) => { errEl.textContent = t; errEl.style.display = "block"; };
+    const items = [];
+    document.querySelectorAll("#m_rlines .rline").forEach(row => {
+      const itemId = row.querySelector(".r-item").value, desc = row.querySelector(".r-desc").value.trim();
+      if (!itemId && !desc) return;
+      items.push({ itemId, desc });
+    });
+    if (!customerName) return fail("اكتب اسم العميل");
+    if (!items.length) return fail("ضيف صنف واحد على الأقل");
+    if (items.some(l => !l.desc)) return fail("اكتب وصف كل صنف");
+    if (paid < 0 || paid > (Number(price)||0)) return fail("العربون/المدفوع لازم يكون أقل من أو يساوي سعر الإيجار");
+    errEl.style.display = "none";
     mRSave.disabled = true; mRSave.textContent = "جاري الحفظ...";
-    let stockAdjusted = prevAdjusted;
     try {
-      if (itemId){
-        const inv = await fsGetList("inventory");
-        const invIdx = inv.findIndex(x => x.id === itemId);
-        if (invIdx >= 0){
-          let avail = availableQtyOf(inv[invIdx]);
-          const totalQty = Number(inv[invIdx].quantity || 0);
-          if ((status === "active" || status === "late") && !prevAdjusted){
-            // البدلة بتخرج من المخزون لأول مرة في العملية دي
-            avail = Math.max(0, avail - 1);
-            stockAdjusted = true;
-            inv[invIdx].status = "rented";
-          } else if (status === "laundry"){
-            // رجعت من العميل بس لسه في الغسيل — تفضل غير متاحة
-            inv[invIdx].status = "laundry";
-          } else if (status === "returned" && prevAdjusted){
-            // خلصت غسيل ورجعت تتاح تاني
-            avail = Math.min(totalQty, avail + 1);
-            stockAdjusted = false;
-            inv[invIdx].status = avail > 0 ? "available" : inv[invIdx].status;
-          }
-          inv[invIdx].availableQty = avail;
-          await fsSaveList("inventory", inv);
-        }
-      }
-      const idxExisting = state.rentals.findIndex(x => x.id === id);
-      const createdBy = (idxExisting >= 0 && state.rentals[idxExisting].createdBy) ? state.rentals[idxExisting].createdBy : state.username;
       const arr = await fsGetList("rentals");
+      const inv = await fsGetList("inventory");
       const idx = arr.findIndex(x => x.id === id);
       const oldR = idx >= 0 ? arr[idx] : null;
+      const oldItems = oldR ? rentalItemsOf(oldR) : [];
+      const touched = {};
+      // 1) bring back whatever this rental had taken out before
+      if (oldR && oldR.stockAdjusted) oldItems.forEach(l => {
+        const it = inv.find(x => x.id === l.itemId); if (!it) return;
+        it.availableQty = Math.min(Number(it.quantity||0), availableQtyOf(it) + 1); touched[it.id] = true;
+      });
+      oldItems.forEach(l => { if (l.itemId) touched[l.itemId] = true; });
+      // 2) take out again if the rental is active / late / in laundry
+      const nowOut = (status === "active" || status === "late" || status === "laundry");
+      if (nowOut){
+        const need = {}; items.forEach(l => { if (l.itemId) need[l.itemId] = (need[l.itemId]||0) + 1; });
+        for (const k in need){
+          const it = inv.find(x => x.id === k); if (!it) continue;
+          if (need[k] > availableQtyOf(it)) throw new Error("STOCK:الكمية المتاحة من ("+itemLabel(it)+") هي "+availableQtyOf(it)+" بس");
+        }
+        for (const k in need){ const it = inv.find(x => x.id === k); if (it){ it.availableQty = availableQtyOf(it) - need[k]; touched[k] = true; } }
+      }
+      items.forEach(l => { if (l.itemId) touched[l.itemId] = true; });
+      Object.keys(touched).forEach(k => {
+        const it = inv.find(x => x.id === k); if (!it) return;
+        it.status = availableQtyOf(it) > 0 ? "available" : (nowOut && status === "laundry" ? "laundry" : "rented");
+      });
+      const stockAdjusted = nowOut && items.some(l => l.itemId);
+      const createdBy = (oldR && oldR.createdBy) ? oldR.createdBy : state.username;
       let payments;
       if (oldR){
         const oldPaid = paidOf(oldR, rentalTotal(oldR));
@@ -3199,14 +3511,20 @@ function bindModalEvents(){
       } else {
         payments = paid > 0 ? [{ date: rentDate || todayStr(), amount: paid, by: state.username, note: "عربون" }] : [];
       }
-      const r = { id, customerName, itemId, itemDesc, rentDate, dueDate, price, deposit, paid, payments, status, notes, stockAdjusted, createdBy, _ts: Date.now() };
+      const r = { id, customerName, items, itemId: items.length === 1 ? items[0].itemId : "", itemDesc: items.map(l => l.desc).join(" + "),
+        rentDate, dueDate, price, deposit, paid, payments, status, notes, stockAdjusted, createdBy, _ts: Date.now() };
       if (idx >= 0) arr[idx] = r; else arr.unshift(r);
       await fsSaveList("rentals", arr);
+      let invMsg = "";
+      if (Object.keys(touched).length){ try { await fsSaveList("inventory", inv); } catch(e2){ invMsg = "العملية اتحفظت لكن حصل خطأ في تحديث المخزون — راجع الكميات"; } }
+      await ensureCustomer(customerName);
       closeModal();
       pollOnce();
+      if (invMsg) setTimeout(() => alert(invMsg), 200);
     } catch(err){
       mRSave.disabled = false; mRSave.textContent = "حفظ";
-      errEl.textContent = "حصل خطأ في الحفظ، تأكد من الإنترنت"; errEl.style.display = "block";
+      const m = (err && err.message) || "";
+      fail(m.indexOf("STOCK:") === 0 ? m.slice(6) : "حصل خطأ في الحفظ، تأكد من الإنترنت");
     }
   });
 
@@ -3284,6 +3602,7 @@ function bindModalEvents(){
       await fsSaveList("sales", salesArr);
       let invMsg = "";
       try { await fsSaveList("inventory", inv); } catch(e2){ invMsg = "الفاتورة اتحفظت لكن حصل خطأ في تحديث المخزون — راجع الكميات"; }
+      await ensureCustomer(customerName);
       closeModal();
       pollOnce();
       if (invMsg) setTimeout(() => alert(invMsg), 200);
@@ -3449,11 +3768,14 @@ function bindModalEvents(){
         const arr = await fsGetList("rentals");
         const oldR = arr.find(x => x.id === state.modal.id);
         await fsSaveList("rentals", arr.filter(x => x.id !== state.modal.id));
-        if (oldR && oldR.itemId && oldR.stockAdjusted){
+        if (oldR && oldR.stockAdjusted){
           try {
-            const inv = await fsGetList("inventory");
-            const it = inv.find(x => x.id === oldR.itemId);
-            if (it){ it.availableQty = Math.min(Number(it.quantity||0), availableQtyOf(it) + 1); it.status = "available"; await fsSaveList("inventory", inv); }
+            const inv = await fsGetList("inventory"); let changed = false;
+            rentalItemsOf(oldR).forEach(l => {
+              const it = inv.find(x => x.id === l.itemId); if (!it) return;
+              it.availableQty = Math.min(Number(it.quantity||0), availableQtyOf(it) + 1); it.status = "available"; changed = true;
+            });
+            if (changed) await fsSaveList("inventory", inv);
           } catch(e3){}
         }
         closeModal();
@@ -3587,6 +3909,7 @@ function bindModalEvents(){
 }
 
 function bindShellDashboardClicks(){
+  document.querySelectorAll("[data-open-backup]").forEach(el => el.addEventListener("click", () => openModal({ type:"backup" })));
   document.querySelectorAll("[data-view]").forEach(el => {
     el.addEventListener("click", () => { state.view = el.getAttribute("data-view"); render(); });
   });
